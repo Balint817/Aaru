@@ -40,6 +40,12 @@ assert(unknown.includes('30 / 2 400'), unknown);
 // The bounty only comes from the game: it is listed even before that.
 assert(unknown.includes('Награда обители') && unknown.includes('Откройте ранг доверия'), unknown);
 
+// A program older than the page is told apart.
+__h.setState({ characters: [], owned: {}, decoded: {} }); __h.renderHome();
+assert(out['page-home'].innerHTML.includes('Программа старее интерфейса'));
+__h.setState({ build: 1, characters: [], owned: {}, decoded: {} }); __h.renderHome();
+assert(!out['page-home'].innerHTML.includes('Программа старее интерфейса'));
+
 // Every Russian text of the page has an English one.
 const i18n = fs.readFileSync(__dirname + '/../ui/i18n.js', 'utf8');
 const dict = (0, eval)('(' + i18n.slice(i18n.indexOf('{', i18n.indexOf('const DICT =')), i18n.indexOf('\n};', i18n.indexOf('const DICT =')) + 3).replace(/;\s*$/, '') + ')');

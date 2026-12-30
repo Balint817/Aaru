@@ -41,8 +41,14 @@ pub struct Decoded {
     pub placed: bool,
 }
 
+/// Goes up with every change the page needs from the program.  The page may be read from disk
+/// (and so be newer than the program): it then says that the program has to be built again.
+/// The same number is `HOME_BUILD` in `ui/app.js`.
+pub const PAGE_BUILD: u32 = 1;
+
 #[derive(Serialize)]
 pub struct HomeState {
+    pub build: u32,
     /// Furnishing id -> how many the account has, in the bag or placed.
     pub owned: BTreeMap<u32, u32>,
     /// Ids of the characters of the account.
@@ -193,6 +199,7 @@ pub fn snapshot(roster: &Roster) -> HomeState {
         *have = (*have).max(*count);
     }
     HomeState {
+        build: PAGE_BUILD,
         owned,
         characters: roster
             .characters

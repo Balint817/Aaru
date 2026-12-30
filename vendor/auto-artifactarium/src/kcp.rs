@@ -1,4 +1,5 @@
-use std::time::SystemTime;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant, SystemTime};
 
 use kcp::{get_conv, Kcp, KCP_OVERHEAD};
 use tracing::{error, info, instrument, span, trace, warn, Level};
@@ -13,6 +14,14 @@ pub(crate) struct KcpSniffer {
     mismatches: u32,
     /// Whether it was looked at where in the conversation the first segment is.
     primed: bool,
+    /// The number of the segment KCP is waiting for, and those that came after it.
+    next_sn: u32,
+    pending: BTreeSet<u32>,
+    /// Since when segments have been waiting behind a missing one.
+    blocked_since: Option<Instant>,
+    gap_wait: Duration,
+    /// Segments were given up on: what follows may begin in the middle of a message.
+    gap: bool,
 }
 
 impl KcpSniffer {
@@ -34,6 +43,11 @@ impl KcpSniffer {
             time_start: SystemTime::now(),
             mismatches: 0,
             primed: false,
+            next_sn: 0,
+            pending: BTreeSet::new(),
+            blocked_since: None,
+            gap_wait: GAP_WAIT,
+            gap: false,
         }
     }
 
@@ -45,6 +59,11 @@ impl KcpSniffer {
     /// last call.
     pub fn take_mismatches(&mut self) -> u32 {
         std::mem::take(&mut self.mismatches)
+    }
+
+    /// Whether segments were given up on since the last call.
+    pub fn take_gap(&mut self) -> bool {
+        std::mem::take(&mut self.gap)
     }
 
     #[instrument(skip_all, fields(conv_id = self.conv_id, len = segments.len()))]
@@ -77,7 +96,11 @@ impl KcpSniffer {
         {
             self.primed = true;
             if sn > RESYNC_FROM {
-                self.skip_to(sn, conv_id);
+                info!(sn, "joined in the middle of a conversation, skipping to the first segment seen");
+                self.skip(0, sn);
+                // Nothing real waits yet: what the last made up one completes goes too.
+                self.discard_ready();
+                self.next_sn = sn;
             }
         }
 
@@ -85,6 +108,9 @@ impl KcpSniffer {
             Ok(size) => trace!(size, "input successful"),
             Err(e) => warn!("could not input to kcp: {e}"),
         }
+
+        self.follow(&segments);
+        self.give_up_on_lost();
 
         let mut recv = Vec::new();
         while let Ok(size) = self.kcp.peeksize() {
@@ -110,35 +136,79 @@ impl KcpSniffer {
         recv
     }
 
-    /// Tells KCP that the segments before number `sn` came (one byte each, thrown away).
-    fn skip_to(&mut self, sn: u32, conv_id: u32) {
-        info!(sn, "joined in the middle of a conversation, skipping to the first segment seen");
-        let mut at = 0u32;
-        while at < sn {
-            let count = (sn - at).min(256);
-            let mut bytes = Vec::with_capacity(count as usize * 25);
-            for n in 0..count {
-                bytes.extend_from_slice(&conv_id.to_le_bytes());
-                bytes.push(81); // push
-                bytes.push(0); // no more fragments
-                bytes.extend_from_slice(&1024u16.to_le_bytes());
-                bytes.extend_from_slice(&0u32.to_le_bytes());
-                bytes.extend_from_slice(&(at + n).to_le_bytes());
-                bytes.extend_from_slice(&0u32.to_le_bytes());
-                bytes.extend_from_slice(&1u32.to_le_bytes());
-                bytes.push(0);
+    /// Keeps count of where KCP is (it does not say).
+    fn follow(&mut self, segments: &[u8]) {
+        for sn in push_sns(segments) {
+            if sn >= self.next_sn && sn - self.next_sn < u32::from(RECEIVE_WINDOW) {
+                self.pending.insert(sn);
             }
+        }
+        let mut advanced = false;
+        while self.pending.remove(&self.next_sn) {
+            self.next_sn += 1;
+            advanced = true;
+        }
+        if self.pending.is_empty() {
+            self.blocked_since = None;
+        } else if advanced || self.blocked_since.is_none() {
+            self.blocked_since = Some(Instant::now());
+        }
+    }
+
+    /// A segment that the game got but the capture dropped is never sent again, and KCP
+    /// would wait for it for good: after a while it is given up on.
+    fn give_up_on_lost(&mut self) {
+        if !self.blocked_since.is_some_and(|since| since.elapsed() >= self.gap_wait) {
+            return;
+        }
+        let Some(&first) = self.pending.first() else {
+            return;
+        };
+        warn!(
+            from = self.next_sn,
+            count = first - self.next_sn,
+            "a part of the connection was missed by the capture, going on without it"
+        );
+        // What the made up segments complete is not a message: it is told apart by the
+        // caller, which is why the gap is noted.
+        self.gap = true;
+        self.skip(self.next_sn, first);
+        self.next_sn = first;
+        self.blocked_since = None;
+        self.follow(&[]);
+    }
+
+    /// Tells KCP that the segments from number `from` up to `to` came (one byte each).
+    /// Messages of only those are thrown away.
+    fn skip(&mut self, from: u32, to: u32) {
+        for sn in from..to {
+            let mut bytes = Vec::with_capacity(25);
+            bytes.extend_from_slice(&self.conv_id.to_le_bytes());
+            bytes.push(81); // push
+            bytes.push(0); // no more fragments
+            bytes.extend_from_slice(&1024u16.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&sn.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            bytes.push(0);
             if let Err(e) = self.kcp.input(&bytes) {
                 warn!("could not skip segments: {e}");
                 return;
             }
-            while let Ok(size) = self.kcp.peeksize() {
-                let mut sink = vec![0; size.max(1)];
-                if self.kcp.recv(&mut sink).is_err() {
-                    break;
-                }
+            // The last one lets through what was waiting, which is kept.
+            if sn + 1 < to {
+                self.discard_ready();
             }
-            at += count;
+        }
+    }
+
+    fn discard_ready(&mut self) {
+        while let Ok(size) = self.kcp.peeksize() {
+            let mut sink = vec![0; size.max(1)];
+            if self.kcp.recv(&mut sink).is_err() {
+                break;
+            }
         }
     }
 
@@ -154,30 +224,38 @@ impl KcpSniffer {
 #[inline]
 fn new_kcp(conv_id: u32) -> Kcp<Vec<u8>> {
     let mut kcp = Kcp::new(conv_id, Vec::new());
-    kcp.set_wndsize(1024, 1024);
+    kcp.set_wndsize(1024, RECEIVE_WINDOW);
     kcp
 }
+
+/// How many segments beyond the one waited for are kept.
+const RECEIVE_WINDOW: u16 = 4096;
+
+/// How long a missing segment is waited for (the game sends one again within a second).
+const GAP_WAIT: Duration = Duration::from_secs(3);
 
 /// A conversation that is joined with a segment numbered more than this is joined
 /// in the middle (an early one can come out of order).
 const RESYNC_FROM: u32 = 64;
 
-/// The number of the first push segment in segments as they are after
+/// The numbers of the push segments in segments as they are after
 /// `reformat_kcp_segments` (conversation 4 bytes, then cmd, frg, wnd 2, ts 4, sn 4,
 /// una 4, len 4, then the data).
-fn first_push_sn(data: &[u8]) -> Option<u32> {
-    let mut lowest: Option<u32> = None;
+fn push_sns(data: &[u8]) -> Vec<u32> {
+    let number = |at: usize| u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
+    let mut out = Vec::new();
     let mut i = 0;
     while i + KCP_OVERHEAD as usize <= data.len() {
-        let cmd = data[i + 4];
-        let sn = u32::from_le_bytes(data[i + 12..i + 16].try_into().ok()?);
-        let len = u32::from_le_bytes(data[i + 20..i + 24].try_into().ok()?) as usize;
-        if cmd == 81 {
-            lowest = Some(lowest.map_or(sn, |was| was.min(sn)));
+        if data[i + 4] == 81 {
+            out.push(number(i + 12));
         }
-        i += 24 + len;
+        i += 24 + number(i + 20) as usize;
     }
-    lowest
+    out
+}
+
+fn first_push_sn(data: &[u8]) -> Option<u32> {
+    push_sns(data).into_iter().min()
 }
 
 fn validate_kcp_segment(payload: &[u8]) -> Option<u32> {
@@ -243,6 +321,36 @@ mod tests {
         bytes.extend_from_slice(&[0; 4]);
         bytes.extend_from_slice(data);
         bytes
+    }
+
+    #[test]
+    fn a_lost_segment_is_given_up_on() {
+        let first = segment(7, 0, 0, b"one");
+        let mut kcp = KcpSniffer::try_new(&first).unwrap();
+        assert_eq!(kcp.receive_segments(&first), vec![b"one".to_vec()]);
+        // Numbers 1 and 2 never come.
+        let fourth = segment(7, 3, 0, b"four");
+        assert!(kcp.receive_segments(&fourth).is_empty());
+        assert!(!kcp.take_gap());
+        kcp.gap_wait = Duration::ZERO;
+        let fifth = segment(7, 4, 0, b"five");
+        let got = kcp.receive_segments(&fifth);
+        assert!(kcp.take_gap());
+        // A byte made up for the last missing one comes first; the rest is as sent.
+        assert_eq!(got, vec![vec![0], b"four".to_vec(), b"five".to_vec()]);
+        let sixth = segment(7, 5, 0, b"six");
+        assert_eq!(kcp.receive_segments(&sixth), vec![b"six".to_vec()]);
+        assert!(!kcp.take_gap());
+    }
+
+    #[test]
+    fn a_missing_first_segment_is_given_up_on() {
+        let second = segment(7, 1, 0, b"two");
+        let mut kcp = KcpSniffer::try_new(&second).unwrap();
+        assert!(kcp.receive_segments(&second).is_empty());
+        kcp.gap_wait = Duration::ZERO;
+        let third = segment(7, 2, 0, b"three");
+        assert_eq!(kcp.receive_segments(&third), vec![vec![0], b"two".to_vec(), b"three".to_vec()]);
     }
 
     #[test]

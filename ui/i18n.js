@@ -819,6 +819,7 @@
  "Награда обители заполнена": "Realm Bounty is full",
  "Награда обители почти заполнена": "Realm Bounty almost full",
  "Персонажи": "Characters",
+ "Программа старее интерфейса: закройте Aaru (и в трее), соберите заново и запустите.": "The program is older than its interface: quit Aaru (also from the tray), build it again and start it.",
  "Пока нет данных. Откройте ранг доверия в Чайнике при запущенном захвате.": "Not read yet. Open Trust Rank in the teapot while capture is running.",
  "ждёт": "waiting",
  "подарено": "gifted",

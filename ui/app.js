@@ -5718,6 +5718,8 @@ function openCloseConfirmModal() {
 
 // ==================== TEAPOT (ЧАЙНИК) ====================
 // Furnishing-set planner: which sets give the most gifts per Realm Currency. The logic is in home_planner.js.
+// The same number as `PAGE_BUILD` in src/home.rs.
+const HOME_BUILD = 1;
 let homeStatic = null;
 let homeState = null;
 const homeOpen = new Set();
@@ -5946,6 +5948,9 @@ function renderHome() {
     return;
   }
   const state = homeState || {};
+  const outdated = homeState && homeState.build !== HOME_BUILD
+    ? '<div class="card home-block home-blockers">Программа старее интерфейса: закройте Aaru (и в трее), соберите заново и запустите.</div>'
+    : '';
   const budget = String(homeOpts.budget).trim() !== '' && Number(homeOpts.budget) >= 0 ? Number(homeOpts.budget) : null;
   const opts = { includeBlocked: !!homeOpts.includeBlocked, includePlanned: !!homeOpts.includePlanned, budget };
   const rk = HomePlanner.rank(homeStatic, state, opts);
@@ -5973,6 +5978,7 @@ function renderHome() {
       <div><div class="h1">Чайник</div>
       <div class="sub">Какие наборы мебели дают больше всего подарков за монеты Чайника.</div></div>
     </div>
+    ${outdated}
     <div id="home-live">${homeLiveHtml(state, Math.floor(Date.now() / 1000))}</div>
     <div class="card home-block">
       <div class="home-options">

@@ -368,10 +368,25 @@ impl fmt::Display for SnifferEvent {
     }
 }
 
+const BROKEN_LIMIT: u8 = 8;
+
+/// Whether the message, decrypted with the key, starts and ends as a command does.
+fn whole_command(key: &[u8], data: &[u8]) -> bool {
+    if data.len() < GameCommand::HEADER_LEN + GameCommand::TAIL_LEN {
+        return false;
+    }
+    let mut test = data.to_vec();
+    decrypt_command(key, &mut test);
+    test.starts_with(&[0x45, 0x67]) && test.ends_with(&[0x89, 0xAB])
+}
+
 #[derive(Default)]
 pub struct GameSniffer {
     sent_kcp: Option<KcpSniffer>,
     recv_kcp: Option<KcpSniffer>,
+    /// After a gap: how many more messages that do not fit the key are dropped.
+    sent_broken: u8,
+    recv_broken: u8,
     client_seed: Option<u64>,
     key: Option<Key>,
     initial_keys: HashMap<u16, Vec<u8>>,
@@ -488,6 +503,8 @@ impl GameSniffer {
                 self.inflate_notes = 0;
                 self.recv_kcp = None;
                 self.sent_kcp = None;
+                self.sent_broken = 0;
+                self.recv_broken = 0;
                 self.key = None;
                 self.key_resumed = false;
                 Some(GamePacket::Connection(packet))
@@ -533,8 +550,40 @@ impl GameSniffer {
         }
 
         if let Some(kcp) = kcp {
-            let commands = kcp
-                .receive_segments(kcp_seg)
+            let messages = kcp.receive_segments(kcp_seg);
+            let gap = kcp.take_gap();
+            let broken = match direction {
+                PacketDirection::Sent => &mut self.sent_broken,
+                PacketDirection::Received => &mut self.recv_broken,
+            };
+            if gap {
+                *broken = BROKEN_LIMIT;
+            }
+            let mut left = *broken;
+            let key = match &self.key {
+                Some(Dispatch(key) | Key::Session(key)) => Some(key),
+                None => None,
+            };
+            // After a gap, what is left of the messages that were cut is dropped, or it
+            // would pass for a wrong key.  If nothing fits for long, the key is wrong.
+            let messages: Vec<Vec<u8>> = messages
+                .into_iter()
+                .filter(|data| {
+                    if left == 0 {
+                        return true;
+                    }
+                    if key.is_none_or(|key| whole_command(key, data)) {
+                        left = 0;
+                        return true;
+                    }
+                    if data.len() >= GameCommand::HEADER_LEN + GameCommand::TAIL_LEN {
+                        left -= 1;
+                    }
+                    false
+                })
+                .collect();
+            *broken = left;
+            let commands = messages
                 .into_iter()
                 .filter_map(|data| self.receive_command(data))
                 .map(|mut command| {

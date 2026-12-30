@@ -934,6 +934,17 @@ impl Monitor {
                 if self.player_data.apply_home(&event) {
                     has_new_data = true;
                 }
+                match &event {
+                    crate::home_decode::Event::Queue(queue) => {
+                        tracing::info!("teapot: crafting queue read, {} in it", queue.len());
+                    }
+                    crate::home_decode::Event::Pots(pots) => tracing::info!(
+                        "teapot: jar {} and bounty {} read",
+                        pots.jar.amount,
+                        pots.bounty.amount
+                    ),
+                    _ => {}
+                }
             }
             let _span = tracing::info_span!("packet id {}", command.command_id);
 
