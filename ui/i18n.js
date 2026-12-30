@@ -819,6 +819,7 @@
  "Награда обители заполнена": "Realm Bounty is full",
  "Награда обители почти заполнена": "Realm Bounty almost full",
  "Персонажи": "Characters",
+ "Пока нет данных. Откройте ранг доверия в Чайнике при запущенном захвате.": "Not read yet. Open Trust Rank in the teapot while capture is running.",
  "ждёт": "waiting",
  "подарено": "gifted",
  "в планах": "planned",

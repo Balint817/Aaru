@@ -5442,28 +5442,28 @@ pub fn run(
                     .unwrap(),
             }
         })
-        .register_uri_scheme_protocol("aaru-icon", move |_ctx, req| {
+        // Asynchronous, so that the window does not wait while a picture is downloaded.
+        .register_asynchronous_uri_scheme_protocol("aaru-icon", move |_ctx, req, responder| {
             let raw_name = req.uri().path().trim_start_matches('/').to_owned();
-            let name = raw_name
-                .strip_suffix(".png")
-                .or_else(|| raw_name.strip_suffix(".webp"))
-                .unwrap_or(&raw_name);
-            let res = icon_backend.rt.block_on(icons::load_raw_bytes(
-                &icon_backend.icon_client,
-                name,
-            ));
-            match res {
-                Ok((bytes, mime)) => tauri::http::Response::builder()
-                    .status(200)
-                    .header("Content-Type", mime)
-                    .header("Cache-Control", "public, max-age=86400")
-                    .body(bytes)
-                    .unwrap(),
-                Err(_) => tauri::http::Response::builder()
-                    .status(404)
-                    .body(Vec::new())
-                    .unwrap(),
-            }
+            let client = icon_backend.icon_client.clone();
+            icon_backend.rt.spawn(async move {
+                let name = raw_name
+                    .strip_suffix(".png")
+                    .or_else(|| raw_name.strip_suffix(".webp"))
+                    .unwrap_or(&raw_name);
+                responder.respond(match icons::load_raw_bytes(&client, name).await {
+                    Ok((bytes, mime)) => tauri::http::Response::builder()
+                        .status(200)
+                        .header("Content-Type", mime)
+                        .header("Cache-Control", "public, max-age=86400")
+                        .body(bytes)
+                        .unwrap(),
+                    Err(_) => tauri::http::Response::builder()
+                        .status(404)
+                        .body(Vec::new())
+                        .unwrap(),
+                });
+            });
         })
         .register_asynchronous_uri_scheme_protocol("aaru-tile", move |_ctx, req, responder| {
             let path_str = req.uri().path().trim_start_matches('/').to_owned();

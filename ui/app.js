@@ -5807,7 +5807,8 @@ function homeLiveHtml(state, now) {
     jar ? homePotHtml('В сокровищнице, не забрано', coinIcon, jar, now, 'Сокровищница полна, пора забрать монеты.')
       : homeStat(coinIcon, 'В сокровищнице, не забрано', '—', null, 'Сокровищница читается при входе в игру или из HoYoLAB.'),
     jar && coins !== null ? homeStat(coinIcon, 'Всего', homeCoins(coins + homePot(jar, now).amount), null, '') : '',
-    state.bounty ? homePotHtml('Награда обители (опыт дружбы)', 'UI_ItemIcon_105', state.bounty, now, 'Награда обители заполнена.') : '',
+    state.bounty ? homePotHtml('Награда обители (опыт дружбы)', 'UI_ItemIcon_105', state.bounty, now, 'Награда обители заполнена.')
+      : homeStat('UI_ItemIcon_105', 'Награда обители (опыт дружбы)', '—', null, 'Пока нет данных. Откройте ранг доверия в Чайнике при запущенном захвате.'),
   ].join('');
   const queue = (state.crafts || []).map(c => {
     const done = c.ready_at <= now;

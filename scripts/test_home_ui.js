@@ -37,6 +37,9 @@ assert(full.includes('2 400 / 2 400') && full.includes('500 / 500'), full);
 const unknown = __h.live({ jar: { amount: 30, max: 2400, next: t, rate: null } }, t + 10);
 assert(unknown.includes('30 / 2 400'), unknown);
 
+// The bounty only comes from the game: it is listed even before that.
+assert(unknown.includes('Награда обители') && unknown.includes('Откройте ранг доверия'), unknown);
+
 // Every Russian text of the page has an English one.
 const i18n = fs.readFileSync(__dirname + '/../ui/i18n.js', 'utf8');
 const dict = (0, eval)('(' + i18n.slice(i18n.indexOf('{', i18n.indexOf('const DICT =')), i18n.indexOf('\n};', i18n.indexOf('const DICT =')) + 3).replace(/;\s*$/, '') + ')');

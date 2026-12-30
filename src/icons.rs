@@ -5,10 +5,19 @@
 //! downloaded again.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use tokio::sync::Semaphore;
 
 use anyhow::{Context as _, Result, anyhow};
 
 use crate::APP_ID;
+
+/// A page can ask for hundreds of pictures at once; only so many are downloaded together.
+static DOWNLOADS: Semaphore = Semaphore::const_new(8);
+/// Keeps apart the unfinished files of the same picture asked for twice.
+static WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// Where the pictures are kept. `IRMINSUL_ICONS_DIR` replaces it.
 pub fn icons_dir() -> Option<PathBuf> {
@@ -37,7 +46,9 @@ pub async fn load_raw_bytes(
             return Ok((bytes, mime));
         }
     }
+    let permit = DOWNLOADS.acquire().await?;
     let raw = download(client, name).await?;
+    drop(permit);
     // Downscale oversized PNG icons to 128x128 WebP to save ~70% disk space.
     let (bytes, ext, mime) = if raw.starts_with(b"RIFF") {
         (raw, "webp", "image/webp")
@@ -49,7 +60,7 @@ pub async fn load_raw_bytes(
     if let Some(dir) = &dir {
         let path = dir.join(format!("{name}.{ext}"));
         let _ = tokio::fs::create_dir_all(dir).await;
-        let temp = path.with_extension(format!("{ext}.tmp"));
+        let temp = path.with_extension(format!("{}.tmp", WRITES.fetch_add(1, Ordering::Relaxed)));
         if tokio::fs::write(&temp, &bytes).await.is_ok() {
             let _ = tokio::fs::rename(&temp, path).await;
         }
@@ -103,7 +114,9 @@ async fn download(client: &reqwest::Client, name: &str) -> Result<Vec<u8>> {
     let mut last_error = anyhow!("no source");
     for url in urls {
         let attempt = async {
-            let response = client.get(&url).send().await?.error_for_status()?;
+            // A source that does not answer must not hold up the pictures behind it.
+            let request = client.get(&url).timeout(Duration::from_secs(15));
+            let response = request.send().await?.error_for_status()?;
             anyhow::Ok(response.bytes().await?.to_vec())
         };
         match attempt.await.with_context(|| format!("{url} failed")) {
