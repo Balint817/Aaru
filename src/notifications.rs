@@ -38,6 +38,9 @@ pub struct NotificationSettings {
 
     pub expeditions_done: bool,
 
+    /// A furnishing in the teapot's queue is finished.
+    pub craft_done: bool,
+
     pub event_started: bool,
     pub event_ending_soon: bool,
     pub event_ending_hours: u32,
@@ -69,6 +72,8 @@ impl Default for NotificationSettings {
             daily_commissions_time: "21:00".to_owned(),
 
             expeditions_done: true,
+
+            craft_done: true,
 
             event_started: true,
             event_ending_soon: true,
@@ -265,6 +270,7 @@ pub struct EvalContext {
     pub russian: bool,
     pub hoyolab: crate::hoyolab::HoYoSnapshot,
     pub events: Vec<crate::events::Event>,
+    pub crafts: Vec<crate::home::CraftView>,
 }
 
 pub fn start_background(
@@ -540,6 +546,43 @@ fn evaluate_and_notify(ctx: &EvalContext, state_lock: &Mutex<PersistedState>) {
                     title: "Aaru · Ежедневная отметка HoYoLAB".to_owned(),
                     body: "Доступна сегодняшняя награда в календаре отметок HoYoLAB.".to_owned(),
                     short_line: "Доступна ежедневная отметка HoYoLAB".to_owned(),
+                });
+            }
+        }
+    }
+
+    // Furnishings that finished (told by the program's own tracking, HoYoLAB is not needed).
+    if cfg.craft_done {
+        for craft in &ctx.crafts {
+            let k = format!(
+                "craft:{}:{}:{}",
+                ctx.uid.unwrap_or_default(),
+                craft.make_id,
+                craft.started
+            );
+            if craft.ready_at <= now_utc
+                && now_utc - craft.ready_at < 7 * 86400
+                && !st.sent_once.contains_key(&k)
+            {
+                let name = &craft.name;
+                let (title, body, short_line) = if ctx.russian {
+                    (
+                        "Aaru · Мебель изготовлена",
+                        format!("«{name}» готова: место в очереди можно занять снова."),
+                        format!("Изготовлено: «{name}»"),
+                    )
+                } else {
+                    (
+                        "Aaru · Furnishing ready",
+                        format!("\"{name}\" is finished: its queue slot can be used again."),
+                        format!("Crafted: \"{name}\""),
+                    )
+                };
+                pending.push(PendingToast {
+                    kind: PendingKind::Once(k),
+                    title: title.to_owned(),
+                    body,
+                    short_line,
                 });
             }
         }

@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use serde::Serialize;
 
-use crate::home_decode::Catalog;
+use crate::home_decode::{Catalog, Coins, HomeKnown};
 use crate::player_data::Roster;
 
 static PACKED: &str = include_str!("data/furnishing_data.json");
@@ -52,6 +52,56 @@ pub struct HomeState {
     /// Ids of the gift events claimed.
     pub claimed: BTreeSet<u32>,
     pub decoded: Decoded,
+    pub coins: Option<Coins>,
+    pub jar: Option<Jar>,
+    pub trust_ten: bool,
+    pub crafts: Vec<CraftView>,
+}
+
+/// Trust Rank 10 takes this long off every craft (`HomeworldLevelExcelConfigData`).
+const TRUST_TEN_REDUCTION: u32 = 4 * 3600;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CraftView {
+    pub make_id: u32,
+    pub name: String,
+    pub started: i64,
+    pub ready_at: i64,
+}
+
+/// The tracked crafting queue, the one that is ready first at the top.
+pub fn crafts(known: &HomeKnown, trust_ten: bool) -> Vec<CraftView> {
+    let reduction = if trust_ten { TRUST_TEN_REDUCTION } else { 0 };
+    let mut out: Vec<CraftView> = known
+        .crafts
+        .iter()
+        .filter_map(|craft| {
+            let (furnishing, seconds) = catalog().make(craft.make_id)?;
+            let name = static_data()["furnishings"]
+                .as_array()?
+                .iter()
+                .find(|f| f["id"].as_u64() == Some(furnishing.into()))
+                .and_then(|f| f["name"].as_str())
+                .map_or_else(|| furnishing.to_string(), str::to_owned);
+            Some(CraftView {
+                make_id: craft.make_id,
+                name,
+                started: craft.started,
+                ready_at: craft.started + i64::from(seconds.saturating_sub(reduction)),
+            })
+        })
+        .collect();
+    out.sort_by_key(|craft| craft.ready_at);
+    out
+}
+
+/// What waits in the jar, as HoYoLAB last said.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Jar {
+    pub current: u32,
+    pub max: u32,
+    pub recovery_secs: i64,
+    pub fetched_at: i64,
 }
 
 pub fn snapshot(roster: &Roster) -> HomeState {
@@ -89,6 +139,11 @@ pub fn snapshot(roster: &Roster) -> HomeState {
             claimed: home.has_claimed,
             placed: home.has_placed,
         },
+        coins: home.coins,
+        // Filled in by the caller, who knows the account and the settings.
+        jar: None,
+        trust_ten: false,
+        crafts: Vec::new(),
     }
 }
 

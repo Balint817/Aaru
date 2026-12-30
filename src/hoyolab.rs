@@ -619,7 +619,11 @@ pub async fn refresh_uid(uid: u32, russian: bool) -> HoYoSnapshot {
                     )
                     .max(3),
                     current_home_coin: val_u32(d.get("current_home_coin").unwrap_or(&Value::Null)),
-                    max_home_coin: val_u32(d.get("max_home_coin").unwrap_or(&Value::Null)).max(2400),
+                    // The jar's size goes by Trust Rank, from 300 up.
+                    max_home_coin: match val_u32(d.get("max_home_coin").unwrap_or(&Value::Null)) {
+                        0 => 2400,
+                        max => max,
+                    },
                     home_coin_recovery_secs: val_i64(
                         d.get("home_coin_recovery_time").unwrap_or(&Value::Null),
                     ),

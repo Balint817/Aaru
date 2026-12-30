@@ -110,6 +110,8 @@ pub enum Message {
     FinishedAchievements(oneshot::Sender<Vec<u32>>),
     /// A marker for the debug timeline, e.g. "Door clicked".
     DebugMark(String),
+    /// Take a furnishing off the tracked crafting queue.
+    ForgetCraft { make_id: u32, started: i64 },
     /// Use the stored data of an account (or none) for the exports.
     SelectProfile(Option<u32>),
     DeleteProfile(u32),

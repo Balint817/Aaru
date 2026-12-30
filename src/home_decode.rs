@@ -11,6 +11,30 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 const REALM_DEPOT: u64 = 1048;
+/// The player property that holds the Realm Currency on hand.
+const REALM_CURRENCY_PROP: u64 = 10042;
+// The crafting queue is read from what the game client asks for, which is too plain to be told apart by
+// its make-up: these ids are of the version the capture was made with, and need looking up again if the
+// queue stops being tracked after a game update.
+const CMD_CRAFT_START: u16 = 9652;
+const CMD_CRAFT_TAKE: u16 = 29585;
+const CMD_CRAFT_VIAL: u16 = 4726;
+
+/// Realm Currency on hand (not what waits in the jar), and when the game last said so.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Coins {
+    pub count: u32,
+    pub at: i64,
+}
+
+/// A furnishing that was put into the crafting queue.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Craft {
+    pub make_id: u32,
+    pub furnishing: u32,
+    /// Seconds since 1970.
+    pub started: i64,
+}
 
 /// What is known of one account's teapot.  Kept in its profile.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -31,6 +55,9 @@ pub struct HomeKnown {
     pub has_sets: bool,
     pub has_claimed: bool,
     pub has_placed: bool,
+    pub coins: Option<Coins>,
+    /// What was started while the program watched, and not yet taken.
+    pub crafts: Vec<Craft>,
 }
 
 /// The ids the game tables know, to tell the messages apart.
@@ -43,6 +70,8 @@ pub struct Catalog {
     events: HashMap<u32, u32>,
     furnishing_blueprints: HashMap<u32, u32>,
     set_blueprints: HashMap<u32, u32>,
+    /// Recipe id -> the furnishing it makes and the seconds it takes.
+    makes: HashMap<u32, (u32, u32)>,
 }
 
 impl Catalog {
@@ -78,7 +107,18 @@ impl Catalog {
                 catalog.furnishing_blueprints.insert(item, id);
             }
         }
+        for make in data["makes"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(furnishing), Some(seconds)) =
+                (number(&make[0]), number(&make[1]), number(&make[2]))
+            {
+                catalog.makes.insert(id, (furnishing, seconds));
+            }
+        }
         catalog
+    }
+
+    pub fn make(&self, id: u32) -> Option<(u32, u32)> {
+        self.makes.get(&id).copied()
     }
 }
 
@@ -99,6 +139,15 @@ pub enum Event {
     /// An item of the bag was used (which may be a blueprint).
     Used {
         guid: u64,
+    },
+    Coins(Coins),
+    CraftStarted {
+        make_id: u32,
+        at: i64,
+    },
+    /// Taken from the queue, finished or with a vial.
+    CraftTaken {
+        make_id: u32,
     },
     /// The game says which blueprint item was used.
     Unlocked {
@@ -207,8 +256,10 @@ fn known_list(bytes: &[u8], known: impl Fn(u32) -> bool) -> Option<Vec<u32>> {
 }
 
 /// What a message says of the teapot, if it is one that does.
-pub fn parse(message: &[u8], catalog: &Catalog) -> Option<Event> {
+pub fn parse(command_id: u16, message: &[u8], catalog: &Catalog) -> Option<Event> {
     let all = fields(message)?;
+    // The header's time, in milliseconds.
+    let at = i64::try_from(number(&all, 6).unwrap_or(0) / 1000).unwrap_or(0);
     // Fields 3 and 6, when they are plain numbers, are the message's header (sequence and time).
     let body: Fields = all
         .into_iter()
@@ -223,6 +274,13 @@ pub fn parse(message: &[u8], catalog: &Catalog) -> Option<Event> {
         })
         .collect();
     let all_numbers = numbers.len() == body.len();
+
+    if let Some(count) = realm_currency(&body, 0) {
+        return Some(Event::Coins(Coins { count, at }));
+    }
+    if let Some(event) = craft(command_id, &body, at, catalog) {
+        return Some(event);
+    }
 
     match body.as_slice() {
         // Claimed gifts, at login.
@@ -282,6 +340,49 @@ pub fn parse(message: &[u8], catalog: &Catalog) -> Option<Event> {
         return layout(&body, catalog).map(Event::Layout);
     }
     None
+}
+
+/// The Realm Currency among the player's properties: an entry `{1: id, 2: {1: id, 4: amount}}`, at the
+/// top of the message or one level down.  An amount of nothing is left out by the game.
+fn realm_currency(list: &Fields, level: u32) -> Option<u32> {
+    for (_, value) in list {
+        let Value::Bytes(bytes) = value else {
+            continue;
+        };
+        let Some(entry) = fields(bytes) else {
+            continue;
+        };
+        if number(&entry, 1) == Some(REALM_CURRENCY_PROP)
+            && let Some(inner) = part(&entry, 2)
+            && number(&inner, 1) == Some(REALM_CURRENCY_PROP)
+        {
+            return small(number(&inner, 4).or_else(|| number(&inner, 2)).unwrap_or(0));
+        }
+        if level < 1
+            && let Some(found) = realm_currency(&entry, level + 1)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn craft(command_id: u16, body: &Fields, at: i64, catalog: &Catalog) -> Option<Event> {
+    let known = |fields: &Fields, field| {
+        small(number(fields, field)?).filter(|id| catalog.makes.contains_key(id))
+    };
+    match command_id {
+        // Who helps (a character) and which recipe.
+        CMD_CRAFT_START if body.len() == 2 && number(body, 1)? >= 10_000_000 => {
+            Some(Event::CraftStarted { make_id: known(body, 11)?, at })
+        }
+        CMD_CRAFT_TAKE if body.len() == 1 => Some(Event::CraftTaken { make_id: known(body, 2)? }),
+        CMD_CRAFT_VIAL if body.len() == 1 => {
+            let inner = part(body, 5)?;
+            Some(Event::CraftTaken { make_id: known(&inner, 7)? })
+        }
+        _ => None,
+    }
 }
 
 fn placed(body: &Fields, catalog: &Catalog) -> Option<Vec<(u32, u32)>> {
@@ -384,6 +485,31 @@ impl HomeKnown {
                 }
             }
             Event::Unlocked { item } => self.learn(*item, catalog),
+            Event::Coins(coins) => self.coins = Some(*coins),
+            Event::CraftStarted { make_id, at } => {
+                let craft = catalog.make(*make_id).map(|(furnishing, _)| Craft {
+                    make_id: *make_id,
+                    furnishing,
+                    started: *at,
+                });
+                // The same message again is not another craft.
+                if let Some(craft) = craft.filter(|craft| !self.crafts.contains(craft)) {
+                    self.crafts.push(craft);
+                }
+            }
+            Event::CraftTaken { make_id } => {
+                // The one that was started first is the one that is ready first.
+                let oldest = self
+                    .crafts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, craft)| craft.make_id == *make_id)
+                    .min_by_key(|(_, craft)| craft.started)
+                    .map(|(index, _)| index);
+                if let Some(index) = oldest {
+                    self.crafts.remove(index);
+                }
+            }
         }
         *self != before
     }
@@ -430,6 +556,7 @@ mod tests {
         Catalog::from_data(&serde_json::json!({
             "sets": [{"id": 103, "blueprint_item": 350103, "characters": [{"id": 10000097, "event": 9101}]}],
             "furnishings": [{"id": 361413, "craftable": true, "blueprint_item": 381413}, {"id": 360101, "craftable": false}],
+            "makes": [[1332, 361413, 57600]],
         }))
     }
 
@@ -445,10 +572,10 @@ mod tests {
         let claim =
             |avatar| with_header([number_field(2, avatar), number_field(12, 9101)].concat());
         assert_eq!(
-            parse(&claim(10000097), &catalog()),
+            parse(0, &claim(10000097), &catalog()),
             Some(Event::Claimed(9101))
         );
-        assert_eq!(parse(&claim(10000002), &catalog()), None);
+        assert_eq!(parse(0, &claim(10000002), &catalog()), None);
     }
 
     #[test]
@@ -457,7 +584,7 @@ mod tests {
         let goods = bytes_field(9, &got);
         let shop = [bytes_field(4, &goods), number_field(9, 1)].concat();
         let message = with_header([bytes_field(6, &shop), number_field(11, 1048)].concat());
-        let event = parse(&message, &catalog()).unwrap();
+        let event = parse(0, &message, &catalog()).unwrap();
         let mut known = HomeKnown::default();
         assert!(known.apply(&event, &catalog(), |_| None));
         assert!(known.learned_sets.contains(&103));
@@ -473,7 +600,7 @@ mod tests {
             ]
             .concat(),
         );
-        let event = parse(&message, &catalog()).unwrap();
+        let event = parse(0, &message, &catalog()).unwrap();
         let mut known = HomeKnown::default();
         assert!(known.apply(&event, &catalog(), |_| Some(381413)));
         assert!(known.learned_furnishings.contains(&361413));
@@ -482,6 +609,32 @@ mod tests {
     #[test]
     fn a_list_with_an_unknown_id_is_not_taken() {
         let message = with_header(bytes_field(7, &[encode(361413), encode(5)].concat()));
-        assert_eq!(parse(&message, &catalog()), None);
+        assert_eq!(parse(0, &message, &catalog()), None);
+    }
+
+    #[test]
+    fn the_queue_follows_what_is_started_and_taken() {
+        let catalog = catalog();
+        let start = with_header([number_field(1, 10000106), number_field(11, 1332)].concat());
+        let event = parse(CMD_CRAFT_START, &start, &catalog).unwrap();
+        let mut known = HomeKnown::default();
+        assert!(known.apply(&event, &catalog, |_| None));
+        assert!(!known.apply(&event, &catalog, |_| None));
+        assert_eq!(known.crafts[0].started, 1_798_631_550);
+        // Another command with the same make-up is not taken for it.
+        assert_eq!(parse(1, &start, &catalog), None);
+        let vial = [number_field(2, 1), number_field(7, 1332)].concat();
+        let event = parse(CMD_CRAFT_VIAL, &with_header(bytes_field(5, &vial)), &catalog).unwrap();
+        assert!(known.apply(&event, &catalog, |_| None));
+        assert!(known.crafts.is_empty());
+    }
+
+    #[test]
+    fn the_currency_on_hand_is_read_from_the_properties() {
+        let value = [number_field(1, 10042), number_field(4, 73)].concat();
+        let entry = [number_field(1, 10042), bytes_field(2, &value)].concat();
+        let message = with_header(bytes_field(2, &entry));
+        let expected = Coins { count: 73, at: 1_798_631_550 };
+        assert_eq!(parse(0, &message, &catalog()), Some(Event::Coins(expected)));
     }
 }

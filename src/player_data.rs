@@ -50,7 +50,7 @@ pub struct PlayerData {
     items: Vec<Item>,
     mora: Option<u64>,
     /// Blueprints, gifts and placed furnishings of the teapot.
-    home: HomeKnown,
+    pub home: HomeKnown,
     /// Sizes of the full lists taken in the current connection.  Partial
     /// updates look like full lists, and are told apart by being much smaller.
     character_baseline: usize,

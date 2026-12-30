@@ -792,7 +792,22 @@
  "чтобы видеть статус экспедиций": "to see expedition status",
  "шанс ·": "chance ·",
  "шт.": "pcs.",
- "шт. (расставленная мебель в сумке не учитывается)": "pcs. (placed furnishings are not counted in the bag)"
+ "шт. (расставленная мебель в сумке не учитывается)": "pcs. (placed furnishings are not counted in the bag)",
+ "На руках": "On hand",
+ "ещё не прочитано": "not read yet",
+ "В сокровищнице, не забрано": "In the jar, unclaimed",
+ "Заполнится через": "Full in",
+ "Сокровищница полна, пора забрать монеты.": "The jar is full, time to claim.",
+ "Сколько накопилось в сокровищнице, видно только с подключённым HoYoLAB.": "What has gathered in the jar is only shown with HoYoLAB linked.",
+ "Очередь создания": "Crafting queue",
+ "Готово": "Ready",
+ "Убрать": "Remove",
+ "Пусто. Здесь появляется то, что вы начали создавать при запущенном захвате.": "Empty. What you start crafting while capture is running appears here.",
+ "Ранг доверия 10 (создание на 4 часа быстрее)": "Trust Rank 10 (crafting is 4 hours faster)",
+ "Ускорения от друзей пока не читаются.": "Speedups from friends are not read yet.",
+ "Мебель в Чайнике изготовлена": "Teapot furnishing crafted",
+ "Когда в очереди создания освободилось место": "When a crafting slot frees up",
+ "мин": "min"
 };
 
   const CYR = /[А-Яа-яЁё]/;

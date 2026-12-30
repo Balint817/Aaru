@@ -348,6 +348,7 @@ impl Monitor {
                 crate::probe::note(&label);
                 self.record(format!("MARK: {label}"));
             }
+            Message::ForgetCraft { make_id, started } => self.forget_craft(make_id, started),
             Message::SelectProfile(uid) => {
                 // An account that has nothing stored (any more) is not one
                 // to use.
@@ -656,6 +657,23 @@ impl Monitor {
         self.publish_chests();
     }
 
+    /// Takes a craft off the queue by hand (it was taken while the program was not watching).
+    fn forget_craft(&mut self, make_id: u32, started: i64) {
+        self.player_data
+            .home
+            .crafts
+            .retain(|craft| craft.make_id != make_id || craft.started != started);
+        self.publish_roster();
+        if let Some(uid) = self.active_uid
+            && let Ok(Some(mut profile)) = Profile::load(uid)
+        {
+            profile.home = self.player_data.home.clone();
+            if let Err(e) = profile.save() {
+                tracing::warn!("unable to store the crafting queue: {e:#}");
+            }
+        }
+    }
+
     fn publish_roster(&mut self) {
         let roster = self.player_data.roster();
         self.app_state.update_roster(roster);
@@ -909,7 +927,7 @@ impl Monitor {
             *self.command_counts.entry(command.command_id).or_insert(0) += 1;
             crate::probe::observe(command.command_id, &command.proto_data);
             // The teapot: blueprints, gifts and placed furnishings.
-            if let Some(event) = guarded("teapot", || crate::home_decode::parse(&command.proto_data, crate::home::catalog())) {
+            if let Some(event) = guarded("teapot", || crate::home_decode::parse(command.command_id, &command.proto_data, crate::home::catalog())) {
                 if event.is_list() {
                     self.switch_to_session_account();
                 }

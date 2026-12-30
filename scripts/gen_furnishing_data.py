@@ -122,8 +122,9 @@ def build(tables, suite_units, now):
         entry = {"id": fid, "craftable": fid in craftable}
         if fid in blueprint_of:
             entry["blueprint_item"] = blueprint_of[fid]
-        if fid in needed:
+        if fid in craftable or fid in needed:
             entry["name"] = name_of(row) or str(fid)
+        if fid in needed:
             blueprint = shop(blueprint_of.get(fid))
             if blueprint:
                 entry["blueprint"] = blueprint
@@ -166,7 +167,9 @@ def main():
     if len(gift_sets) < 50:
         raise SystemExit(f"only {len(gift_sets)} gift sets read: the tables changed, nothing written")
     data = {"generated": time.strftime("%Y-%m-%d"), "source": "DimbreathBot/AnimeGameData",
-            "sets": sets, "furnishings": furnishings}
+            "sets": sets, "furnishings": furnishings,
+            # [recipe id, furnishing id, seconds], for the crafting queue.
+            "makes": [[m["configID"], m["furnitureItemID"], m["makeTime"]] for m in tables["make"]]}
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
     print(f"wrote {OUT}: {len(sets)} sets ({len(gift_sets)} with gifts), "

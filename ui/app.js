@@ -4316,7 +4316,7 @@ async function openSettings(tab = 'general') {
               resin_near: true, resin_near_threshold: 180, resin_full: true,
               checkin_available: true, transformer_ready: true,
               home_coin_near: true, home_coin_near_pct: 90, home_coin_full: true,
-              daily_commissions: true, daily_commissions_time: '21:00',
+              daily_commissions: true, daily_commissions_time: '21:00', craft_done: true,
               expeditions_done: true,
               event_started: true, event_ending_soon: true, event_ending_hours: 24,
             }, s.notifications || {});
@@ -4392,6 +4392,10 @@ async function openSettings(tab = 'general') {
               <div class="list-row">
                 <div><strong>Экспедиции завершены</strong><div class="sub">Когда есть готовые к сбору экспедиции</div></div>
                 <span class="switch ${n.expeditions_done?'on':''}" onclick="toggleNotifFlag('expeditions_done',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Мебель в Чайнике изготовлена</strong><div class="sub">Когда в очереди создания освободилось место</div></div>
+                <span class="switch ${n.craft_done?'on':''}" onclick="toggleNotifFlag('craft_done',this)"></span>
               </div>
               <div class="list-row">
                 <div><strong>Ежедневные поручения не выполнены / не забраны</strong><div class="sub">Напоминание после указанного местного времени</div></div>
@@ -5741,6 +5745,68 @@ function homeBlockerText(b) {
   return `${esc(b.name)}${how}`;
 }
 
+function homeLeft(secs) {
+  const minutes = Math.ceil(secs / 60);
+  return minutes >= 60 ? `${Math.floor(minutes / 60)} ч ${minutes % 60} мин` : `${minutes} мин`;
+}
+
+// The jar fills evenly, so what is in it now follows from what HoYoLAB last said.
+function homeJar(jar, now) {
+  const left = Math.max(0, jar.recovery_secs - Math.max(0, now - jar.fetched_at));
+  if (jar.current >= jar.max || left === 0) return { amount: jar.max, left: 0 };
+  const missing = Math.ceil((jar.max - jar.current) * Math.min(1, left / jar.recovery_secs));
+  return { amount: jar.max - missing, left };
+}
+
+// The part of the page that counts down: the currency and the crafting queue.
+function homeLiveHtml(state, now) {
+  const coins = state.coins ? state.coins.count : null;
+  const jar = state.jar && state.jar.max ? homeJar(state.jar, now) : null;
+  const money = [
+    `<div class="list-row"><span style="flex:1;">На руках</span><strong>${coins === null ? 'ещё не прочитано' : homeCoins(coins)}</strong></div>`,
+    jar
+      ? `<div class="list-row"><span style="flex:1;">В сокровищнице, не забрано</span><strong>${homeCoins(jar.amount)} / ${homeCoins(state.jar.max)}</strong></div>
+         <div class="sub">${jar.left ? `Заполнится через <span>${homeLeft(jar.left)}</span>` : 'Сокровищница полна, пора забрать монеты.'}</div>`
+      : '<div class="sub">Сколько накопилось в сокровищнице, видно только с подключённым HoYoLAB.</div>',
+    jar && coins !== null ? `<div class="list-row"><span style="flex:1;">Всего</span><strong>${homeCoins(coins + jar.amount)}</strong></div>` : '',
+  ].join('');
+  const queue = (state.crafts || []).map(c => `
+    <div class="list-row" style="gap:8px;">
+      <span style="flex:1;min-width:0;">${esc(c.name)}</span>
+      <strong>${c.ready_at <= now ? 'Готово' : `осталось <span>${homeLeft(c.ready_at - now)}</span>`}</strong>
+      <button class="btn btn-sm" onclick="homeForgetCraft(${c.make_id}, ${c.started})">Убрать</button>
+    </div>`).join('');
+  return `
+    <div class="card" style="margin-bottom:12px;">
+      <div class="kicker">Монеты Чайника</div>
+      ${money}
+    </div>
+    <div class="card" style="margin-bottom:12px;">
+      <div class="kicker">Очередь создания</div>
+      ${queue || '<div class="sub">Пусто. Здесь появляется то, что вы начали создавать при запущенном захвате.</div>'}
+      <label style="display:flex;gap:6px;align-items:center;margin-top:8px;">
+        <input type="checkbox" ${state.trust_ten ? 'checked' : ''} onchange="homeSetTrustTen(this.checked)">
+        Ранг доверия 10 (создание на 4 часа быстрее)</label>
+      <div class="sub">Ускорения от друзей пока не читаются.</div>
+    </div>`;
+}
+
+function renderHomeLive() {
+  const el = document.getElementById('home-live');
+  if (el) el.innerHTML = homeLiveHtml(homeState || {}, Math.floor(Date.now() / 1000));
+}
+
+async function homeSetTrustTen(value) {
+  await invoke('set_teapot_trust_ten', { value });
+  await refreshAll(true);
+}
+
+async function homeForgetCraft(makeId, started) {
+  await invoke('forget_teapot_craft', { makeId, started });
+}
+
+setInterval(renderHomeLive, 30000);
+
 function homeRowHtml(r, place, list) {
   const key = `${list}:${r.id}`;
   const open = homeOpen.has(key) ? 'open' : '';
@@ -5816,6 +5882,7 @@ function renderHome() {
       <div><div class="h1">Чайник</div>
       <div class="sub">Какие наборы мебели дают больше всего подарков за монеты Чайника.</div></div>
     </div>
+    <div id="home-live">${homeLiveHtml(state, Math.floor(Date.now() / 1000))}</div>
     <div class="card" style="margin-bottom:12px;">
       <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
         <label>Бюджет (монеты Чайника)

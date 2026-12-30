@@ -53,6 +53,9 @@ pub struct TauriSettings {
     pub auto_check_updates: bool,
     pub auto_install_updates: bool,
     pub notifications: crate::notifications::NotificationSettings,
+    /// Whether the teapot is at Trust Rank 10 (crafting is shorter); told by HoYoLAB when not set.
+    #[serde(default)]
+    pub teapot_trust_ten: Option<bool>,
     pub overlay_hotkey: String,
     pub hoyoplay_dir: String,
     pub tracing_level: TracingLevel,
@@ -80,6 +83,7 @@ impl Default for TauriSettings {
             auto_check_updates: true,
             auto_install_updates: false,
             notifications: crate::notifications::NotificationSettings::default(),
+            teapot_trust_ten: None,
             overlay_hotkey: "CapsLock".to_owned(),
             hoyoplay_dir: String::new(),
             tracing_level: TracingLevel::Default,
@@ -3737,10 +3741,60 @@ fn get_home_static() -> serde_json::Value {
     crate::home::static_data().clone()
 }
 
+/// The account the program is showing.
+fn shown_uid(backend: &Backend) -> Option<u32> {
+    backend
+        .state_rx
+        .borrow()
+        .profile
+        .as_ref()
+        .map(|p| p.uid)
+        .or_else(|| backend.settings.lock().ok().and_then(|s| s.active_profile))
+}
+
+fn teapot_jar(uid: Option<u32>) -> Option<crate::home::Jar> {
+    let snapshot = crate::hoyolab::cached_snapshot(uid?);
+    let note = snapshot.daily_note?;
+    Some(crate::home::Jar {
+        current: note.current_home_coin,
+        max: note.max_home_coin,
+        recovery_secs: note.home_coin_recovery_secs,
+        fetched_at: snapshot.fetched_at,
+    })
+}
+
+/// Only Trust Rank 10 has a jar of 2400.
+fn teapot_trust_ten(backend: &Backend, jar: Option<crate::home::Jar>) -> bool {
+    backend
+        .settings
+        .lock()
+        .ok()
+        .and_then(|s| s.teapot_trust_ten)
+        .unwrap_or_else(|| jar.is_some_and(|jar| jar.max >= 2400))
+}
+
 #[tauri::command]
 fn get_home_state(backend: tauri::State<'_, Arc<Backend>>) -> crate::home::HomeState {
+    let jar = teapot_jar(shown_uid(&backend));
+    let trust_ten = teapot_trust_ten(&backend, jar);
     let state = backend.state_rx.borrow().clone();
-    crate::home::snapshot(&state.roster)
+    let mut home = crate::home::snapshot(&state.roster);
+    home.crafts = crate::home::crafts(&state.roster.home, trust_ten);
+    home.jar = jar;
+    home.trust_ten = trust_ten;
+    home
+}
+
+#[tauri::command]
+fn set_teapot_trust_ten(backend: tauri::State<'_, Arc<Backend>>, value: bool) {
+    let mut s = backend.settings.lock().unwrap();
+    s.teapot_trust_ten = Some(value);
+    save_settings_disk(&s);
+}
+
+#[tauri::command]
+fn forget_teapot_craft(backend: tauri::State<'_, Arc<Backend>>, make_id: u32, started: i64) {
+    let _ = backend.ui_tx.send(Message::ForgetCraft { make_id, started });
 }
 
 #[tauri::command]
@@ -5974,8 +6028,11 @@ pub fn run(
                             });
                         let now_ts = chrono::Utc::now().timestamp();
                         let evs = events::all(now_ts);
+                        let trust_ten = teapot_trust_ten(&nb, teapot_jar(uid));
+                        let crafts = crate::home::crafts(&nb.state_rx.borrow().roster.home, trust_ten);
                         crate::notifications::EvalContext {
                             uid,
+                            crafts,
                             settings: notif_cfg,
                             game_running: game_launch::game_running(),
                             russian,
@@ -6122,6 +6179,8 @@ pub fn run(
             debug_mark,
             get_home_static,
             get_home_state,
+            set_teapot_trust_ten,
+            forget_teapot_craft,
             set_sidebar_collapsed,
             open_folder,
             open_external_url,
