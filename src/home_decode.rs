@@ -7,6 +7,7 @@
 //! This module only needs `std`, `serde` and `serde_json`, so that it can be tried on its own.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,61 @@ const REALM_CURRENCY_PROP: u64 = 10042;
 const CMD_CRAFT_START: u16 = 9652;
 const CMD_CRAFT_TAKE: u16 = 29585;
 const CMD_CRAFT_VIAL: u16 = 4726;
+/// The server's crafting queue.  An empty one has nothing to be recognised by.
+const CMD_CRAFT_QUEUE: u16 = 21392;
+/// The Realm Currency an hour brings, by adeptal energy.
+pub const RATES: [u32; 10] = [4, 8, 12, 16, 20, 22, 24, 26, 28, 30];
+
+/// The Realm Bounty (companion EXP) an hour brings at the adeptal energy that gives `rate` currency.
+pub fn bounty_rate(rate: u32) -> u32 {
+    match rate {
+        0..=8 => 2,
+        9..=16 => 3,
+        17..=24 => 4,
+        _ => 5,
+    }
+}
+
+/// What the jar or the bounty holds.  It grows once an hour, in one step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pot {
+    pub amount: u32,
+    pub max: u32,
+    /// When the next step comes (seconds since 1970); nothing when it is full.
+    pub next: Option<i64>,
+}
+
+impl Pot {
+    /// What it holds at `now`, and when the step after that comes.
+    pub fn at(self, rate: u32, now: i64) -> Pot {
+        let Some(next) = self.next.filter(|next| now >= *next) else {
+            return self;
+        };
+        let steps = (now - next) / 3600 + 1;
+        let gained = u32::try_from(steps).unwrap_or(u32::MAX).saturating_mul(rate);
+        let amount = self.amount.saturating_add(gained).min(self.max);
+        Pot {
+            amount,
+            max: self.max,
+            next: (amount < self.max).then_some(next + steps * 3600),
+        }
+    }
+
+    /// When it will be full, if it is not yet.
+    pub fn full_at(self, rate: u32) -> Option<i64> {
+        let steps = self.max.saturating_sub(self.amount).div_ceil(rate.max(1));
+        let next = self.next.filter(|_| steps > 0)?;
+        Some(next + i64::from(steps - 1) * 3600)
+    }
+}
+
+/// The jar and the bounty, as the game last told.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pots {
+    pub jar: Pot,
+    pub bounty: Pot,
+    pub at: i64,
+}
 
 /// Realm Currency on hand (not what waits in the jar), and when the game last said so.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,6 +90,9 @@ pub struct Craft {
     pub furnishing: u32,
     /// Seconds since 1970.
     pub started: i64,
+    /// How long it takes, when the game said so.
+    #[serde(default)]
+    pub seconds: Option<u32>,
 }
 
 /// What is known of one account's teapot.  Kept in its profile.
@@ -56,8 +115,11 @@ pub struct HomeKnown {
     pub has_claimed: bool,
     pub has_placed: bool,
     pub coins: Option<Coins>,
-    /// What was started while the program watched, and not yet taken.
+    /// What is in the crafting queue.
     pub crafts: Vec<Craft>,
+    pub pots: Option<Pots>,
+    /// The currency an hour, worked out from how the jar grew.
+    pub jar_rate: Option<u32>,
 }
 
 /// The ids the game tables know, to tell the messages apart.
@@ -149,6 +211,9 @@ pub enum Event {
     CraftTaken {
         make_id: u32,
     },
+    /// The whole crafting queue, as the server has it.
+    Queue(Vec<Craft>),
+    Pots(Pots),
     /// The game says which blueprint item was used.
     Unlocked {
         item: u32,
@@ -160,7 +225,11 @@ impl Event {
     pub fn is_list(&self) -> bool {
         match self {
             Event::LearnedFurnishings(ids) => ids.len() > 1,
-            Event::LearnedSets(_) | Event::ClaimedList(_) | Event::Placed(_) => true,
+            Event::LearnedSets(_)
+            | Event::ClaimedList(_)
+            | Event::Placed(_)
+            | Event::Queue(_)
+            | Event::Pots(_) => true,
             _ => false,
         }
     }
@@ -170,7 +239,7 @@ impl Event {
 enum Value<'a> {
     Number(u64),
     Bytes(&'a [u8]),
-    Fixed,
+    Fixed(u64),
 }
 
 type Fields<'a> = Vec<(u64, Value<'a>)>;
@@ -203,11 +272,10 @@ fn fields(bytes: &[u8]) -> Option<Fields<'_>> {
                 Value::Bytes(part)
             }
             kind @ (1 | 5) => {
-                at += if kind == 1 { 8 } else { 4 };
-                if at > bytes.len() {
-                    return None;
-                }
-                Value::Fixed
+                let end = at.checked_add(if kind == 1 { 8 } else { 4 })?;
+                let part = bytes.get(at..end)?;
+                at = end;
+                Value::Fixed(part.iter().rev().fold(0, |n, byte| n << 8 | u64::from(*byte)))
             }
             _ => return None,
         };
@@ -222,6 +290,13 @@ fn fields(bytes: &[u8]) -> Option<Fields<'_>> {
 fn number(fields: &Fields, field: u64) -> Option<u64> {
     fields.iter().find_map(|(f, v)| match v {
         Value::Number(n) if *f == field => Some(*n),
+        _ => None,
+    })
+}
+
+fn fixed(fields: &Fields, field: u64) -> Option<u64> {
+    fields.iter().find_map(|(f, v)| match v {
+        Value::Fixed(n) if *f == field => Some(*n),
         _ => None,
     })
 }
@@ -259,7 +334,12 @@ fn known_list(bytes: &[u8], known: impl Fn(u32) -> bool) -> Option<Vec<u32>> {
 pub fn parse(command_id: u16, message: &[u8], catalog: &Catalog) -> Option<Event> {
     let all = fields(message)?;
     // The header's time, in milliseconds.
-    let at = i64::try_from(number(&all, 6).unwrap_or(0) / 1000).unwrap_or(0);
+    // Some messages come without it, and are taken to be of now.
+    let at = number(&all, 6)
+        .filter(|ms| *ms >= 1000)
+        .map(|ms| ms / 1000)
+        .or_else(|| Some(SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs()));
+    let at = i64::try_from(at.unwrap_or(0)).unwrap_or(0);
     // Fields 3 and 6, when they are plain numbers, are the message's header (sequence and time).
     let body: Fields = all
         .into_iter()
@@ -280,6 +360,12 @@ pub fn parse(command_id: u16, message: &[u8], catalog: &Catalog) -> Option<Event
     }
     if let Some(event) = craft(command_id, &body, at, catalog) {
         return Some(event);
+    }
+    if command_id == CMD_CRAFT_QUEUE {
+        return queue(&body, catalog).map(Event::Queue);
+    }
+    if let Some(found) = pots(&body, at) {
+        return Some(Event::Pots(found));
     }
 
     match body.as_slice() {
@@ -385,6 +471,47 @@ fn craft(command_id: u16, body: &Fields, at: i64, catalog: &Catalog) -> Option<E
     }
 }
 
+/// `1: {13: [{4: crafter, 5: seconds, 11: start, 12: recipe}]}`; field 1 is empty with nothing queued.
+fn queue(body: &Fields, catalog: &Catalog) -> Option<Vec<Craft>> {
+    let slot = part(body, 1)?;
+    slot.iter()
+        .map(|(field, value)| {
+            let (13, Value::Bytes(bytes)) = (field, value) else {
+                return None;
+            };
+            let entry = fields(bytes)?;
+            let make_id = small(number(&entry, 12)?)?;
+            Some(Craft {
+                make_id,
+                furnishing: catalog.make(make_id)?.0,
+                started: i64::try_from(fixed(&entry, 11)?).ok()?,
+                seconds: Some(small(number(&entry, 5)?)?),
+            })
+        })
+        .collect()
+}
+
+/// `1: bounty, 11: jar`, each `{2: next step (all ones when full), 7: capacity, 11: amount}`.
+fn pots(body: &Fields, at: i64) -> Option<Pots> {
+    if body.len() != 2 {
+        return None;
+    }
+    let pot = |field| {
+        let entry = part(body, field)?;
+        if entry.iter().any(|(f, _)| !matches!(f, 2 | 7 | 11)) {
+            return None;
+        }
+        let next = fixed(&entry, 2)?;
+        let max = small(number(&entry, 7)?).filter(|max| *max > 0)?;
+        Some(Pot {
+            amount: small(number(&entry, 11).unwrap_or(0))?,
+            max,
+            next: (next != u64::from(u32::MAX)).then_some(i64::try_from(next).ok()?),
+        })
+    };
+    Some(Pots { bounty: pot(1)?, jar: pot(11)?, at })
+}
+
 fn placed(body: &Fields, catalog: &Catalog) -> Option<Vec<(u32, u32)>> {
     let mut out = Vec::with_capacity(body.len());
     for (_, value) in body {
@@ -434,6 +561,18 @@ fn layout(body: &Fields, catalog: &Catalog) -> Option<BTreeMap<u32, u32>> {
         *out.entry(id).or_insert(0) += 1;
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// The rate that explains how the jar went from `old` to `new`.
+fn grown(old: Pot, new: Pot) -> Option<u32> {
+    let passed = new.next? - old.next?;
+    if passed <= 0 || passed % 3600 != 0 {
+        return None;
+    }
+    let gained = new.amount.checked_sub(old.amount)?;
+    let steps = u32::try_from(passed / 3600).ok()?;
+    let rate = gained / steps;
+    (gained % steps == 0 && RATES.contains(&rate)).then_some(rate)
 }
 
 impl HomeKnown {
@@ -491,11 +630,20 @@ impl HomeKnown {
                     make_id: *make_id,
                     furnishing,
                     started: *at,
+                    seconds: None,
                 });
                 // The same message again is not another craft.
                 if let Some(craft) = craft.filter(|craft| !self.crafts.contains(craft)) {
                     self.crafts.push(craft);
                 }
+            }
+            Event::Queue(list) => self.crafts.clone_from(list),
+            Event::Pots(pots) => {
+                if let Some(rate) = self.pots.and_then(|old| grown(old.jar, pots.jar)) {
+                    // A claim in between can only make it look slower.
+                    self.jar_rate = self.jar_rate.max(Some(rate));
+                }
+                self.pots = Some(*pots);
             }
             Event::CraftTaken { make_id } => {
                 // The one that was started first is the one that is ready first.
@@ -636,5 +784,56 @@ mod tests {
         let message = with_header(bytes_field(2, &entry));
         let expected = Coins { count: 73, at: 1_798_631_550 };
         assert_eq!(parse(0, &message, &catalog()), Some(Event::Coins(expected)));
+    }
+
+    fn fixed_field(field: u64, value: u32) -> Vec<u8> {
+        let mut out = encode(field << 3 | 5);
+        out.extend(value.to_le_bytes());
+        out
+    }
+
+    fn pot_field(field: u64, next: u32, max: u64, amount: u64) -> Vec<u8> {
+        let inner = [fixed_field(2, next), number_field(7, max), number_field(11, amount)].concat();
+        bytes_field(field, &inner)
+    }
+
+    #[test]
+    fn the_jar_grows_in_whole_hours() {
+        let message = |next, amount| {
+            with_header([pot_field(1, next, 500, 0), pot_field(11, next, 2400, amount)].concat())
+        };
+        let mut known = HomeKnown::default();
+        let first = parse(0, &message(10_000, 0), &catalog()).unwrap();
+        known.apply(&first, &catalog(), |_| None);
+        let second = parse(0, &message(13_600, 30), &catalog()).unwrap();
+        known.apply(&second, &catalog(), |_| None);
+        assert_eq!(known.jar_rate, Some(30));
+        let jar = known.pots.unwrap().jar;
+        assert_eq!(jar.at(30, 13_599).amount, 30);
+        assert_eq!(jar.at(30, 13_600).amount, 60);
+        assert_eq!(jar.at(30, 17_199).amount, 60);
+        assert_eq!(jar.full_at(30), Some(13_600 + 78 * 3600));
+        assert_eq!(jar.at(30, 1_000_000).amount, 2400);
+        assert_eq!(jar.at(30, 1_000_000).next, None);
+    }
+
+    #[test]
+    fn the_queue_of_the_server_replaces_what_was_tracked() {
+        let entry = [
+            number_field(4, 10000106),
+            number_field(5, 28800),
+            fixed_field(11, 1_798_642_601),
+            number_field(12, 1332),
+        ]
+        .concat();
+        let message = with_header(bytes_field(1, &bytes_field(13, &entry)));
+        let mut known = HomeKnown::default();
+        let event = parse(CMD_CRAFT_QUEUE, &message, &catalog()).unwrap();
+        assert!(known.apply(&event, &catalog(), |_| None));
+        assert_eq!(known.crafts[0].seconds, Some(28800));
+        let empty = with_header(bytes_field(1, &[]));
+        let event = parse(CMD_CRAFT_QUEUE, &empty, &catalog()).unwrap();
+        assert!(known.apply(&event, &catalog(), |_| None));
+        assert!(known.crafts.is_empty());
     }
 }

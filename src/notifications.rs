@@ -40,6 +40,8 @@ pub struct NotificationSettings {
 
     /// A furnishing in the teapot's queue is finished.
     pub craft_done: bool,
+    /// The Realm Bounty is about to stop growing.
+    pub bounty_full: bool,
 
     pub event_started: bool,
     pub event_ending_soon: bool,
@@ -74,6 +76,7 @@ impl Default for NotificationSettings {
             expeditions_done: true,
 
             craft_done: true,
+            bounty_full: true,
 
             event_started: true,
             event_ending_soon: true,
@@ -271,6 +274,8 @@ pub struct EvalContext {
     pub hoyolab: crate::hoyolab::HoYoSnapshot,
     pub events: Vec<crate::events::Event>,
     pub crafts: Vec<crate::home::CraftView>,
+    pub jar: Option<crate::home::PotView>,
+    pub bounty: Option<crate::home::PotView>,
 }
 
 pub fn start_background(
@@ -346,6 +351,54 @@ fn evaluate_and_notify(ctx: &EvalContext, state_lock: &Mutex<PersistedState>) {
     let mut dirty = false;
     let mut pending: Vec<PendingToast> = Vec::new();
 
+    // The teapot's jar and bounty, as told by the game or by HoYoLAB.
+    if let Some(uid) = ctx.uid {
+        let pct = cfg.home_coin_near_pct.clamp(50, 99);
+        let ru = ctx.russian;
+        let jar_name = if ru { "Монеты Чайника" } else { "Realm Currency" };
+        let bounty_name = if ru { "Награда обители" } else { "Realm Bounty" };
+        let pots = [
+            (ctx.jar, cfg.home_coin_near, cfg.home_coin_full, "home_coin", jar_name),
+            (ctx.bounty, cfg.bounty_full, cfg.bounty_full, "bounty", bounty_name),
+        ];
+        for (pot, near_on, full_on, key, name) in pots {
+            let Some(pot) = pot else { continue };
+            let (live, max) = (pot.now(now_utc), pot.max);
+            let thr = ((u64::from(max) * u64::from(pct)) / 100) as u32;
+            for (on, kind, holds) in [
+                (full_on, "full", live >= max),
+                (near_on, "near", live >= thr && live < max),
+            ] {
+                let k = format!("{key}_{kind}:{uid}");
+                let suffix = match (ru, key, kind) {
+                    (true, "bounty", "full") => "заполнена",
+                    (true, "bounty", _) => "почти заполнена",
+                    (true, _, "full") => "заполнены",
+                    (true, ..) => "почти заполнены",
+                    (false, _, "full") => "is full",
+                    (false, ..) => "is almost full",
+                };
+                if !holds {
+                    if st.active_latches.remove(&k) {
+                        dirty = true;
+                    }
+                } else if on && !st.active_latches.contains(&k) {
+                    let body = if ru {
+                        format!("Накопилось {live}/{max}. Пора зайти в Чайник.")
+                    } else {
+                        format!("{live}/{max} is waiting. Time to visit the teapot.")
+                    };
+                    pending.push(PendingToast {
+                        kind: PendingKind::Latch(k),
+                        title: format!("Aaru · {name} {suffix}"),
+                        body,
+                        short_line: format!("{name} {suffix} ({live}/{max})"),
+                    });
+                }
+            }
+        }
+    }
+
     // 1. HoYoLAB account-based notifications
     if let Some(uid) = ctx.uid {
         let hl = &ctx.hoyolab;
@@ -418,55 +471,6 @@ fn evaluate_and_notify(ctx: &EvalContext, state_lock: &Mutex<PersistedState>) {
                     }
                 } else if st.active_latches.remove(&k) {
                     dirty = true;
-                }
-            }
-
-            // Realm Currency (Home Coin)
-            if note.max_home_coin > 0 {
-                let max_hc = note.max_home_coin;
-                let hc_rem = note.home_coin_recovery_secs.saturating_sub(elapsed).max(0);
-                let live_hc = if note.current_home_coin >= max_hc || hc_rem == 0 {
-                    max_hc
-                } else if note.home_coin_recovery_secs > 0 {
-                    let total_missing = max_hc.saturating_sub(note.current_home_coin) as f64;
-                    let frac_rem = (hc_rem as f64 / note.home_coin_recovery_secs as f64).clamp(0.0, 1.0);
-                    let cur_missing = (total_missing * frac_rem).ceil() as u32;
-                    max_hc.saturating_sub(cur_missing)
-                } else {
-                    note.current_home_coin
-                };
-
-                if cfg.home_coin_full {
-                    let k = format!("home_coin_full:{uid}");
-                    if live_hc >= max_hc {
-                        if !st.active_latches.contains(&k) {
-                            pending.push(PendingToast {
-                                kind: PendingKind::Latch(k),
-                                title: "Aaru · Монеты Чайника заполнены".to_owned(),
-                                body: format!("Сокровищница Чайника полна ({live_hc}/{max_hc}). Пора собрать монеты!"),
-                                short_line: format!("Монеты Чайника заполнены ({live_hc}/{max_hc})"),
-                            });
-                        }
-                    } else if st.active_latches.remove(&k) {
-                        dirty = true;
-                    }
-                }
-                if cfg.home_coin_near {
-                    let pct = cfg.home_coin_near_pct.clamp(50, 99);
-                    let thr = ((max_hc as u64 * pct as u64) / 100) as u32;
-                    let k = format!("home_coin_near:{uid}");
-                    if live_hc < thr {
-                        if st.active_latches.remove(&k) {
-                            dirty = true;
-                        }
-                    } else if live_hc < max_hc && !st.active_latches.contains(&k) {
-                        pending.push(PendingToast {
-                            kind: PendingKind::Latch(k),
-                            title: "Aaru · Монеты Чайника почти заполнены".to_owned(),
-                            body: format!("В Чайнике накопилось {live_hc}/{max_hc} монет ({pct}%+)."),
-                            short_line: format!("Монеты Чайника почти полны ({live_hc}/{max_hc})"),
-                        });
-                    }
                 }
             }
 

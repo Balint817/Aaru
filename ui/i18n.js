@@ -796,18 +796,28 @@
  "На руках": "On hand",
  "ещё не прочитано": "not read yet",
  "В сокровищнице, не забрано": "In the jar, unclaimed",
- "Заполнится через": "Full in",
  "Сокровищница полна, пора забрать монеты.": "The jar is full, time to claim.",
- "Сколько накопилось в сокровищнице, видно только с подключённым HoYoLAB.": "What has gathered in the jar is only shown with HoYoLAB linked.",
  "Очередь создания": "Crafting queue",
  "Готово": "Ready",
  "Убрать": "Remove",
- "Пусто. Здесь появляется то, что вы начали создавать при запущенном захвате.": "Empty. What you start crafting while capture is running appears here.",
  "Ранг доверия 10 (создание на 4 часа быстрее)": "Trust Rank 10 (crafting is 4 hours faster)",
- "Ускорения от друзей пока не читаются.": "Speedups from friends are not read yet.",
  "Мебель в Чайнике изготовлена": "Teapot furnishing crafted",
  "Когда в очереди создания освободилось место": "When a crafting slot frees up",
- "мин": "min"
+ "мин": "min",
+ "Выросло с тех пор, но скорость неизвестна. Выберите её ниже.": "It has grown since, but the rate is unknown. Choose it below.",
+ "полная через": "full in",
+ "Награда обители (опыт дружбы)": "Realm Bounty (companion EXP)",
+ "Награда обители заполнена.": "The Realm Bounty is full.",
+ "Сокровищница читается при входе в игру или из HoYoLAB.": "The jar is read when you log in to the game, or from HoYoLAB.",
+ "Монет в час": "Currency per hour",
+ "авто": "auto",
+ "Пусто. Очередь читается при входе в игру при запущенном захвате.": "Empty. The queue is read when you log in with capture running.",
+ "Ускорения от друзей могут не учитываться.": "Speedups from friends may not be reflected.",
+ "Награда обители в Чайнике заполняется": "Teapot Realm Bounty filling up",
+ "Опыт дружбы почти достиг предела или достиг его": "Companion EXP is near or at its cap",
+ "Награда обители": "Realm Bounty",
+ "Награда обители заполнена": "Realm Bounty is full",
+ "Награда обители почти заполнена": "Realm Bounty almost full"
 };
 
   const CYR = /[А-Яа-яЁё]/;

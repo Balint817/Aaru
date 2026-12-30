@@ -4316,7 +4316,7 @@ async function openSettings(tab = 'general') {
               resin_near: true, resin_near_threshold: 180, resin_full: true,
               checkin_available: true, transformer_ready: true,
               home_coin_near: true, home_coin_near_pct: 90, home_coin_full: true,
-              daily_commissions: true, daily_commissions_time: '21:00', craft_done: true,
+              daily_commissions: true, daily_commissions_time: '21:00', craft_done: true, bounty_full: true,
               expeditions_done: true,
               event_started: true, event_ending_soon: true, event_ending_hours: 24,
             }, s.notifications || {});
@@ -4396,6 +4396,10 @@ async function openSettings(tab = 'general') {
               <div class="list-row">
                 <div><strong>Мебель в Чайнике изготовлена</strong><div class="sub">Когда в очереди создания освободилось место</div></div>
                 <span class="switch ${n.craft_done?'on':''}" onclick="toggleNotifFlag('craft_done',this)"></span>
+              </div>
+              <div class="list-row">
+                <div><strong>Награда обители в Чайнике заполняется</strong><div class="sub">Опыт дружбы почти достиг предела или достиг его</div></div>
+                <span class="switch ${n.bounty_full?'on':''}" onclick="toggleNotifFlag('bounty_full',this)"></span>
               </div>
               <div class="list-row">
                 <div><strong>Ежедневные поручения не выполнены / не забраны</strong><div class="sub">Напоминание после указанного местного времени</div></div>
@@ -5750,25 +5754,45 @@ function homeLeft(secs) {
   return minutes >= 60 ? `${Math.floor(minutes / 60)} ч ${minutes % 60} мин` : `${minutes} мин`;
 }
 
-// The jar fills evenly, so what is in it now follows from what HoYoLAB last said.
-function homeJar(jar, now) {
-  const left = Math.max(0, jar.recovery_secs - Math.max(0, now - jar.fetched_at));
-  if (jar.current >= jar.max || left === 0) return { amount: jar.max, left: 0 };
-  const missing = Math.ceil((jar.max - jar.current) * Math.min(1, left / jar.recovery_secs));
-  return { amount: jar.max - missing, left };
+// The jar and the bounty grow once an hour, in one step.
+function homePot(pot, now) {
+  let { amount, next } = pot;
+  if (next !== null && pot.rate && now >= next) {
+    const steps = Math.floor((now - next) / 3600) + 1;
+    amount = Math.min(pot.max, amount + steps * pot.rate);
+    next = amount < pot.max ? next + steps * 3600 : null;
+  }
+  const full = next !== null && pot.rate && amount < pot.max ? next + (Math.ceil((pot.max - amount) / pot.rate) - 1) * 3600 : null;
+  return { amount, next: amount < pot.max ? next : null, full };
+}
+
+function homePotHtml(label, pot, now, fullText) {
+  const live = homePot(pot, now);
+  const stale = !pot.rate && live.next !== null && now >= live.next;
+  let note = '';
+  if (live.amount >= pot.max) note = fullText;
+  else if (stale) note = 'Выросло с тех пор, но скорость неизвестна. Выберите её ниже.';
+  else if (live.full) note = `+${pot.rate} через <span>${homeLeft(live.next - now)}</span> · <span>полная через</span> <span>${homeLeft(live.full - now)}</span>`;
+  return `<div class="list-row"><span style="flex:1;">${label}</span><strong>${homeCoins(live.amount)} / ${homeCoins(pot.max)}</strong></div>
+    <div class="sub" style="margin-bottom:8px;">${note}</div>`;
 }
 
 // The part of the page that counts down: the currency and the crafting queue.
 function homeLiveHtml(state, now) {
   const coins = state.coins ? state.coins.count : null;
-  const jar = state.jar && state.jar.max ? homeJar(state.jar, now) : null;
+  const jar = state.jar;
+  const rates = [4, 8, 12, 16, 20, 22, 24, 26, 28, 30];
   const money = [
-    `<div class="list-row"><span style="flex:1;">На руках</span><strong>${coins === null ? 'ещё не прочитано' : homeCoins(coins)}</strong></div>`,
-    jar
-      ? `<div class="list-row"><span style="flex:1;">В сокровищнице, не забрано</span><strong>${homeCoins(jar.amount)} / ${homeCoins(state.jar.max)}</strong></div>
-         <div class="sub">${jar.left ? `Заполнится через <span>${homeLeft(jar.left)}</span>` : 'Сокровищница полна, пора забрать монеты.'}</div>`
-      : '<div class="sub">Сколько накопилось в сокровищнице, видно только с подключённым HoYoLAB.</div>',
-    jar && coins !== null ? `<div class="list-row"><span style="flex:1;">Всего</span><strong>${homeCoins(coins + jar.amount)}</strong></div>` : '',
+    `<div class="list-row" style="margin-bottom:8px;"><span style="flex:1;">На руках</span><strong>${coins === null ? 'ещё не прочитано' : homeCoins(coins)}</strong></div>`,
+    jar ? homePotHtml('В сокровищнице, не забрано', jar, now, 'Сокровищница полна, пора забрать монеты.')
+      : '<div class="sub">Сокровищница читается при входе в игру или из HoYoLAB.</div>',
+    jar && coins !== null ? `<div class="list-row" style="margin-bottom:8px;"><span style="flex:1;">Всего</span><strong>${homeCoins(coins + homePot(jar, now).amount)}</strong></div>` : '',
+    state.bounty ? homePotHtml('Награда обители (опыт дружбы)', state.bounty, now, 'Награда обители заполнена.') : '',
+    `<label style="display:flex;gap:6px;align-items:center;">Монет в час
+      <select onchange="homeSetRate(this.value)">
+        <option value="">${!state.rate_setting && jar && jar.rate ? `авто: ${jar.rate}` : 'авто'}</option>
+        ${rates.map(r => `<option value="${r}" ${state.rate_setting === r ? 'selected' : ''}>${r}</option>`).join('')}
+      </select></label>`,
   ].join('');
   const queue = (state.crafts || []).map(c => `
     <div class="list-row" style="gap:8px;">
@@ -5783,17 +5807,22 @@ function homeLiveHtml(state, now) {
     </div>
     <div class="card" style="margin-bottom:12px;">
       <div class="kicker">Очередь создания</div>
-      ${queue || '<div class="sub">Пусто. Здесь появляется то, что вы начали создавать при запущенном захвате.</div>'}
+      ${queue || '<div class="sub">Пусто. Очередь читается при входе в игру при запущенном захвате.</div>'}
       <label style="display:flex;gap:6px;align-items:center;margin-top:8px;">
         <input type="checkbox" ${state.trust_ten ? 'checked' : ''} onchange="homeSetTrustTen(this.checked)">
         Ранг доверия 10 (создание на 4 часа быстрее)</label>
-      <div class="sub">Ускорения от друзей пока не читаются.</div>
+      <div class="sub">Ускорения от друзей могут не учитываться.</div>
     </div>`;
 }
 
 function renderHomeLive() {
   const el = document.getElementById('home-live');
   if (el) el.innerHTML = homeLiveHtml(homeState || {}, Math.floor(Date.now() / 1000));
+}
+
+async function homeSetRate(value) {
+  await invoke('set_teapot_rate', { value: value ? Number(value) : null });
+  await refreshAll(true);
 }
 
 async function homeSetTrustTen(value) {

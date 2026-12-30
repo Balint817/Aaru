@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use serde::Serialize;
 
-use crate::home_decode::{Catalog, Coins, HomeKnown};
+use crate::home_decode::{Catalog, Coins, HomeKnown, Pot, RATES, bounty_rate};
 use crate::player_data::Roster;
 
 static PACKED: &str = include_str!("data/furnishing_data.json");
@@ -53,7 +53,10 @@ pub struct HomeState {
     pub claimed: BTreeSet<u32>,
     pub decoded: Decoded,
     pub coins: Option<Coins>,
-    pub jar: Option<Jar>,
+    pub jar: Option<PotView>,
+    pub bounty: Option<PotView>,
+    /// The currency an hour as chosen by hand, if it was.
+    pub rate_setting: Option<u32>,
     pub trust_ten: bool,
     pub crafts: Vec<CraftView>,
 }
@@ -87,7 +90,8 @@ pub fn crafts(known: &HomeKnown, trust_ten: bool) -> Vec<CraftView> {
                 make_id: craft.make_id,
                 name,
                 started: craft.started,
-                ready_at: craft.started + i64::from(seconds.saturating_sub(reduction)),
+                ready_at: craft.started
+                    + i64::from(craft.seconds.unwrap_or_else(|| seconds.saturating_sub(reduction))),
             })
         })
         .collect();
@@ -95,13 +99,76 @@ pub fn crafts(known: &HomeKnown, trust_ten: bool) -> Vec<CraftView> {
     out
 }
 
-/// What waits in the jar, as HoYoLAB last said.
+/// The jar or the bounty as last known, with what is needed to count on from there.
 #[derive(Clone, Copy, Debug, Serialize)]
-pub struct Jar {
+pub struct PotView {
+    pub amount: u32,
+    pub max: u32,
+    pub next: Option<i64>,
+    /// An hour, when known.
+    pub rate: Option<u32>,
+}
+
+impl PotView {
+    fn new(pot: Pot, rate: Option<u32>) -> Self {
+        PotView { amount: pot.amount, max: pot.max, next: pot.next, rate }
+    }
+
+    /// What it holds now, as far as can be told.
+    pub fn now(self, now: i64) -> u32 {
+        let pot = Pot { amount: self.amount, max: self.max, next: self.next };
+        pot.at(self.rate.unwrap_or(0), now).amount
+    }
+}
+
+/// What HoYoLAB says of the jar.
+#[derive(Clone, Copy, Debug)]
+pub struct JarNote {
     pub current: u32,
     pub max: u32,
     pub recovery_secs: i64,
     pub fetched_at: i64,
+}
+
+/// The jar and the bounty.  The game tells both exactly; HoYoLAB tells the jar, and is used when it
+/// is the newer of the two.  `chosen` is the currency an hour as set by hand.
+pub fn pots(
+    known: &HomeKnown,
+    note: Option<JarNote>,
+    chosen: Option<u32>,
+) -> (Option<PotView>, Option<PotView>) {
+    let mut rate = chosen.or(known.jar_rate);
+    let note = note.filter(|note| note.max > 0);
+    // The rate at which the missing currency takes the hours HoYoLAB says it does.
+    let hours = note.map_or(0, |note| u64::try_from(note.recovery_secs).unwrap_or(0).div_ceil(3600));
+    if let Some(note) = note
+        && chosen.is_none()
+        && hours > 0
+    {
+        let missing = note.max.saturating_sub(note.current);
+        let fits = |rate: &u32| u64::from(missing.div_ceil(*rate)) == hours;
+        if !rate.as_ref().is_some_and(fits) {
+            rate = RATES.iter().rev().copied().find(fits).or(rate);
+        }
+    }
+
+    let game_jar = known.pots.map(|pots| PotView::new(pots.jar, rate));
+    let note_is_newer = note.filter(|note| known.pots.is_none_or(|pots| note.fetched_at > pots.at));
+    let jar = match note_is_newer {
+        Some(note) => {
+            // The hour at which it grows stays the same, so the game's is used when there is one.
+            let next = (hours > 0).then(|| {
+                match known.pots.and_then(|pots| pots.jar.next) {
+                    Some(tick) => note.fetched_at + (tick - note.fetched_at - 1).rem_euclid(3600) + 1,
+                    None => note.fetched_at + (note.recovery_secs - 1) % 3600 + 1,
+                }
+            });
+            Some(PotView { amount: note.current.min(note.max), max: note.max, next, rate })
+        }
+        None => game_jar,
+    };
+    let bounty = known.pots.map(|pots| PotView::new(pots.bounty, rate.map(bounty_rate)));
+    (jar, bounty)
 }
 
 pub fn snapshot(roster: &Roster) -> HomeState {
@@ -142,6 +209,8 @@ pub fn snapshot(roster: &Roster) -> HomeState {
         coins: home.coins,
         // Filled in by the caller, who knows the account and the settings.
         jar: None,
+        bounty: None,
+        rate_setting: None,
         trust_ten: false,
         crafts: Vec::new(),
     }
@@ -156,5 +225,17 @@ mod tests {
         let data = static_data();
         assert!(data["sets"].is_array());
         assert!(data["furnishings"].is_array());
+    }
+
+    #[test]
+    fn the_jar_of_hoyolab_steps_hourly() {
+        let note = JarNote { current: 30, max: 2400, recovery_secs: 78 * 3600 + 100, fetched_at: 50_000 };
+        let (jar, bounty) = pots(&HomeKnown::default(), Some(note), None);
+        let jar = jar.unwrap();
+        assert_eq!(jar.rate, Some(30));
+        assert_eq!(jar.next, Some(50_100));
+        assert_eq!(jar.now(50_099), 30);
+        assert_eq!(jar.now(50_100), 60);
+        assert!(bounty.is_none());
     }
 }

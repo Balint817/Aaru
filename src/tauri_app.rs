@@ -56,6 +56,9 @@ pub struct TauriSettings {
     /// Whether the teapot is at Trust Rank 10 (crafting is shorter); told by HoYoLAB when not set.
     #[serde(default)]
     pub teapot_trust_ten: Option<bool>,
+    /// The Realm Currency an hour, when set by hand.
+    #[serde(default)]
+    pub teapot_rate: Option<u32>,
     pub overlay_hotkey: String,
     pub hoyoplay_dir: String,
     pub tracing_level: TracingLevel,
@@ -84,6 +87,7 @@ impl Default for TauriSettings {
             auto_install_updates: false,
             notifications: crate::notifications::NotificationSettings::default(),
             teapot_trust_ten: None,
+            teapot_rate: None,
             overlay_hotkey: "CapsLock".to_owned(),
             hoyoplay_dir: String::new(),
             tracing_level: TracingLevel::Default,
@@ -3752,10 +3756,10 @@ fn shown_uid(backend: &Backend) -> Option<u32> {
         .or_else(|| backend.settings.lock().ok().and_then(|s| s.active_profile))
 }
 
-fn teapot_jar(uid: Option<u32>) -> Option<crate::home::Jar> {
+fn teapot_note(uid: Option<u32>) -> Option<crate::home::JarNote> {
     let snapshot = crate::hoyolab::cached_snapshot(uid?);
     let note = snapshot.daily_note?;
-    Some(crate::home::Jar {
+    Some(crate::home::JarNote {
         current: note.current_home_coin,
         max: note.max_home_coin,
         recovery_secs: note.home_coin_recovery_secs,
@@ -3763,26 +3767,33 @@ fn teapot_jar(uid: Option<u32>) -> Option<crate::home::Jar> {
     })
 }
 
-/// Only Trust Rank 10 has a jar of 2400.
-fn teapot_trust_ten(backend: &Backend, jar: Option<crate::home::Jar>) -> bool {
-    backend
+/// Everything of the teapot, for the page and for the notifications.
+fn teapot_state(backend: &Backend, uid: Option<u32>) -> crate::home::HomeState {
+    let (chosen_trust, chosen_rate) = backend
         .settings
         .lock()
-        .ok()
-        .and_then(|s| s.teapot_trust_ten)
-        .unwrap_or_else(|| jar.is_some_and(|jar| jar.max >= 2400))
+        .map(|s| (s.teapot_trust_ten, s.teapot_rate))
+        .unwrap_or_default();
+    let state = backend.state_rx.borrow().clone();
+    let mut home = crate::home::snapshot(&state.roster);
+    (home.jar, home.bounty) = crate::home::pots(&state.roster.home, teapot_note(uid), chosen_rate);
+    // Only Trust Rank 10 has a jar of 2400.
+    home.trust_ten = chosen_trust.unwrap_or_else(|| home.jar.is_some_and(|jar| jar.max >= 2400));
+    home.rate_setting = chosen_rate;
+    home.crafts = crate::home::crafts(&state.roster.home, home.trust_ten);
+    home
 }
 
 #[tauri::command]
 fn get_home_state(backend: tauri::State<'_, Arc<Backend>>) -> crate::home::HomeState {
-    let jar = teapot_jar(shown_uid(&backend));
-    let trust_ten = teapot_trust_ten(&backend, jar);
-    let state = backend.state_rx.borrow().clone();
-    let mut home = crate::home::snapshot(&state.roster);
-    home.crafts = crate::home::crafts(&state.roster.home, trust_ten);
-    home.jar = jar;
-    home.trust_ten = trust_ten;
-    home
+    teapot_state(&backend, shown_uid(&backend))
+}
+
+#[tauri::command]
+fn set_teapot_rate(backend: tauri::State<'_, Arc<Backend>>, value: Option<u32>) {
+    let mut s = backend.settings.lock().unwrap();
+    s.teapot_rate = value.filter(|rate| crate::home_decode::RATES.contains(rate));
+    save_settings_disk(&s);
 }
 
 #[tauri::command]
@@ -6028,11 +6039,12 @@ pub fn run(
                             });
                         let now_ts = chrono::Utc::now().timestamp();
                         let evs = events::all(now_ts);
-                        let trust_ten = teapot_trust_ten(&nb, teapot_jar(uid));
-                        let crafts = crate::home::crafts(&nb.state_rx.borrow().roster.home, trust_ten);
+                        let teapot = teapot_state(&nb, uid);
                         crate::notifications::EvalContext {
                             uid,
-                            crafts,
+                            crafts: teapot.crafts,
+                            jar: teapot.jar,
+                            bounty: teapot.bounty,
                             settings: notif_cfg,
                             game_running: game_launch::game_running(),
                             russian,
@@ -6180,6 +6192,7 @@ pub fn run(
             get_home_static,
             get_home_state,
             set_teapot_trust_ten,
+            set_teapot_rate,
             forget_teapot_craft,
             set_sidebar_collapsed,
             open_folder,

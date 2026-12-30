@@ -21,12 +21,20 @@ assert(!html.includes('undefined') && !html.includes('NaN'));
 __h.setState({ characters: [], owned: {}, decoded: {} }); __h.renderHome();
 assert(out['page-home'].innerHTML.includes('Ещё не прочитано'));
 
-// The currency and the queue count down by themselves.
+// The currency and the queue count down by themselves; the jar only in whole hours.
 const t = 1800000000;
-const counting = __h.live({ coins: { count: 73, at: t }, jar: { current: 100, max: 2400, recovery_secs: 276000, fetched_at: t - 3600 },
-  trust_ten: true, crafts: [{ make_id: 1332, name: 'Bestest Little Nest', started: t, ready_at: t + 43200 }, { make_id: 601, name: 'Done', started: t - 90000, ready_at: t - 1 }] }, t);
-assert(counting.includes('130 / 2 400') && counting.includes('203') && counting.includes('12 ч 0 мин') && counting.includes('Готово'), counting);
-assert(__h.live({ jar: { current: 100, max: 2400, recovery_secs: 3600, fetched_at: t - 7200 } }, t).includes('2 400 / 2 400'));
+const state = { coins: { count: 73, at: t }, jar: { amount: 30, max: 2400, next: t + 1800, rate: 30 },
+  bounty: { amount: 10, max: 500, next: t + 60, rate: 5 }, rate_setting: null, trust_ten: true,
+  crafts: [{ make_id: 1332, name: 'Bestest Little Nest', started: t, ready_at: t + 43200 }, { make_id: 601, name: 'Done', started: t - 90000, ready_at: t - 1 }] };
+const counting = __h.live(state, t);
+assert(counting.includes('30 / 2 400') && counting.includes('103') && counting.includes('10 / 500') && counting.includes('12 ч 0 мин') && counting.includes('Готово'), counting);
+assert(__h.live(state, t + 1799).includes('30 / 2 400'));
+assert(__h.live(state, t + 1800).includes('60 / 2 400'));
+assert(__h.live(state, t + 5399).includes('60 / 2 400'));
+const full = __h.live(state, t + 1000000);
+assert(full.includes('2 400 / 2 400') && full.includes('500 / 500'), full);
+const unknown = __h.live({ jar: { amount: 30, max: 2400, next: t, rate: null } }, t + 10);
+assert(unknown.includes('30 / 2 400'), unknown);
 
 // Every Russian text of the page has an English one.
 const i18n = fs.readFileSync(__dirname + '/../ui/i18n.js', 'utf8');
@@ -34,7 +42,7 @@ const dict = (0, eval)('(' + i18n.slice(i18n.indexOf('{', i18n.indexOf('const DI
 const keys = Object.keys(dict).sort((a, b) => b.length - a.length);
 const re = new RegExp('(?<![А-Яа-яЁё])(?:' + keys.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')).join('|') + ')(?![А-Яа-яЁё])', 'g');
 __h.setState({ characters: everyone, claimed: [], learned_sets: [], learned_furnishings: [], owned: {}, decoded }); __h.renderHome();
-let pages = out['page-home'].innerHTML + counting + __h.live({ jar: { current: 2400, max: 2400, recovery_secs: 0, fetched_at: 0 } }, t) + __h.live({}, t);
+let pages = out['page-home'].innerHTML + counting + full + unknown + __h.live({}, t);
 __h.setState({ characters: [], owned: {}, decoded: {} }); __h.renderHome(); pages += out['page-home'].innerHTML;
 const left = pages.split(/<[^>]*>/).map(t => t.replace(re, m => dict[m.replace(/\s+/g, ' ')])).filter(t => /[А-Яа-яЁё]/.test(t));
 assert.deepStrictEqual([...new Set(left)].slice(0, 20), []);

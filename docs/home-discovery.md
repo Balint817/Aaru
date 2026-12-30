@@ -25,12 +25,19 @@ below are the ones seen in the captures of game version 7.x, for reference only.
 | Finished craft taken | client request | `2: recipe id` | 29585 |
 | Craft finished with a vial | client request | `5: {2: count, 7: recipe id}` | 4726 |
 
-The three craft requests are too plain to recognise by their make-up, so they are matched by command id, and the
-numbers must be updated for a new game version. Recipe ids, furnishings and times are `makes` in
-`src/data/furnishing_data.json`. At Trust Rank 10 every craft takes 4 hours less.
+The three craft requests are too plain to recognise by their make-up, so they are matched by command id, and so is
+the queue (an empty one has no content). These ids must be updated for a new game version. Recipe ids, furnishings and
+times are `makes` in `src/data/furnishing_data.json`.
 
-Not captured yet, so not read: the server's queue list (items queued before capture, speedups from friends), Realm
-Bounty, adeptal energy and the unclaimed jar (the jar is taken from HoYoLAB).
+| What | When it comes | Make-up | Seen as |
+|---|---|---|---|
+| Crafting queue | login and entering the realm | `1: {13: [{4: crafter, 5: seconds, 11: start, 12: recipe id}]}` | 21392 |
+| Jar and bounty | login, opening Trust Rank, after claiming | `1: bounty, 11: jar`, each `{2: next step, 7: capacity, 11: amount}` | 21500 |
+
+`5` already includes the Trust Rank reduction (a 12 h sword was 28800). `next step` is all ones when full. Both grow
+once an hour by 4-30 currency and 2-5 companion EXP, by adeptal energy, which is not read: the currency rate is taken
+from the setting, from how the jar grew between two readings, or from HoYoLAB's time to full. A friend's speedup has
+not been captured; it is reflected only if the game changes `5` or `11`.
 
 ## Limits
 
