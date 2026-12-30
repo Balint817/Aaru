@@ -113,10 +113,13 @@ static-libpcap = ["pcap"]
 [profile.release]
 # Fast incremental release for active development (~15-25s rebuilds).
 # For final distribution, switch back to: opt-level = 3, lto = "thin", codegen-units = 1, incremental = false.
-opt-level = 2
-lto = false
-codegen-units = 16
-incremental = true
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+incremental = false
+strip = "symbols"
+# Keep unwinding for better diagnostics and compatibility.
+panic = "unwind"
 
 # A quicker build for trying things out (`cargo build --profile fast`, about a quarter of the
 # time of `--release`): the same code, less optimized, not for what is handed out.
