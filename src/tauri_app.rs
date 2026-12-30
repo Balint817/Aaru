@@ -3708,14 +3708,52 @@ fn save_settings(
 }
 
 #[tauri::command]
-fn set_language(backend: tauri::State<'_, Arc<Backend>>, lang: String) {
-    let mut s = backend.settings.lock().unwrap();
-    s.language = if lang == "en" {
-        Language::En
-    } else {
-        Language::Ru
-    };
-    save_settings_disk(&s);
+fn set_language(app: tauri::AppHandle, backend: tauri::State<'_, Arc<Backend>>, lang: String) {
+    let english = lang == "en";
+    {
+        let mut s = backend.settings.lock().unwrap();
+        s.language = if english {
+            Language::En
+        } else {
+            Language::Ru
+        };
+        save_settings_disk(&s);
+    }
+    // Tell every window (main UI and overlay) so the UI translation layer follows.
+    let _ = app.emit("aaru://language", if english { "en" } else { "ru" });
+    let _ = app.emit("aaru://overlay-sync", ());
+}
+
+#[tauri::command]
+fn debug_mark(backend: tauri::State<'_, Arc<Backend>>, label: String) {
+    let label = label.trim().to_owned();
+    if !label.is_empty() {
+        let _ = backend.ui_tx.send(Message::DebugMark(label));
+    }
+}
+
+#[tauri::command]
+fn get_home_static() -> serde_json::Value {
+    crate::home::static_data().clone()
+}
+
+#[tauri::command]
+fn get_home_state(backend: tauri::State<'_, Arc<Backend>>) -> crate::home::HomeState {
+    let state = backend.state_rx.borrow().clone();
+    let uid = state.profile.as_ref().map(|p| p.uid).unwrap_or(0);
+    crate::home::snapshot(&state.roster, uid)
+}
+
+#[tauri::command]
+fn set_home_mark(backend: tauri::State<'_, Arc<Backend>>, kind: String, key: String, on: bool) {
+    let uid = backend
+        .state_rx
+        .borrow()
+        .profile
+        .as_ref()
+        .map(|p| p.uid)
+        .unwrap_or(0);
+    crate::home::mark(uid, &kind, &key, on);
 }
 
 #[tauri::command]
@@ -6094,6 +6132,10 @@ pub fn run(
             get_settings,
             save_settings,
             set_language,
+            debug_mark,
+            get_home_static,
+            get_home_state,
+            set_home_mark,
             set_sidebar_collapsed,
             open_folder,
             open_external_url,

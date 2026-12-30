@@ -270,6 +270,22 @@ fn fields(data: &[u8]) -> Option<Vec<(u32, Value<'_>)>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// A run of numbers packed into one field (how a repeated number is sent): at least `min` of them, read to the
+/// very end, each a plausible id (100 to 2^32).  Used to spot the lists of ids the game sends, such as the
+/// blueprints and sets a player has learned.
+fn packed_ids(data: &[u8], min: usize) -> Option<Vec<u64>> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    while at < data.len() {
+        let value = varint(data, &mut at)?;
+        if !(100..=u32::MAX as u64).contains(&value) {
+            return None;
+        }
+        out.push(value);
+    }
+    (out.len() >= min).then_some(out)
+}
+
 /// Text, such as a name: shown by its length, not its letters.
 fn looks_like_text(bytes: &[u8]) -> bool {
     bytes.len() >= 2
@@ -283,6 +299,8 @@ struct Found {
     props: Vec<String>,
     avatars: Vec<String>,
     hits: Vec<String>,
+    /// Long runs of ids sent packed in one field: what a list of learned blueprints or sets looks like.
+    lists: Vec<String>,
 }
 
 impl Found {
@@ -381,6 +399,11 @@ fn describe(
             Value::Bytes(bytes) => {
                 if looks_like_text(bytes) {
                     out.push_str(&format!("{number}:text({})", bytes.len()));
+                } else if let Some(list) = packed_ids(bytes, 12) {
+                    let (low, high) = (list.iter().min().copied().unwrap_or(0), list.iter().max().copied().unwrap_or(0));
+                    found.lists.push(format!("ids at {here}: {} numbers from {low} to {high}", list.len()));
+                    let shown: Vec<String> = list.iter().take(6).map(|v| v.to_string()).collect();
+                    out.push_str(&format!("{number}:ids[{}]({}...)", list.len(), shown.join(",")));
                 } else if depth < 6 && fields(bytes).is_some() {
                     out.push_str(&format!("{number}:"));
                     describe(bytes, depth + 1, &here, needles, found, out);
@@ -455,6 +478,18 @@ pub fn observe(command_id: u16, body: &[u8]) {
     let mut tree = String::new();
     describe(body, 0, "", &needles, &mut found, &mut tree);
     let is_rare = rare(command_id, now);
+    if in_window && !found.lists.is_empty() && !found.interesting() {
+        if tree.len() > 700 {
+            tree.truncate(700);
+            tree.push('…');
+        }
+        write_line(&format!(
+            "cmd={command_id} len={} lists=[{}] {tree}",
+            body.len(),
+            found.lists.iter().take(12).cloned().collect::<Vec<_>>().join("; ")
+        ));
+        return;
+    }
     if !found.interesting() {
         if in_window && is_rare && body.len() <= 3000 && !tree.is_empty() {
             if tree.len() > 700 {
@@ -466,10 +501,10 @@ pub fn observe(command_id: u16, body: &[u8]) {
         return;
     }
     let mut reasons: Vec<String> = Vec::new();
-    for list in [&found.items, &found.props, &found.avatars, &found.hits] {
+    for list in [&found.items, &found.props, &found.avatars, &found.hits, &found.lists] {
         reasons.extend(list.iter().take(12).cloned());
     }
-    let more = found.items.len() + found.props.len() + found.avatars.len() + found.hits.len();
+    let more = found.items.len() + found.props.len() + found.avatars.len() + found.hits.len() + found.lists.len();
     if tree.len() > 700 {
         tree.truncate(700);
         tree.push('…');
@@ -549,6 +584,23 @@ mod tests {
         let mut found = Found::default();
         describe(&message, 0, "", &[23_813_567], &mut found, &mut String::new());
         assert_eq!(found.hits, vec!["needle 23813567 at 3.5.7"]);
+    }
+
+    #[test]
+    fn a_packed_list_of_ids_is_found() {
+        let mut packed = Vec::new();
+        for id in 350_100u64..350_120 {
+            put_varint(&mut packed, id);
+        }
+        let message = field_bytes(4, &packed);
+        let mut found = Found::default();
+        describe(&message, 0, "", &[], &mut found, &mut String::new());
+        assert_eq!(found.lists, vec!["ids at 4: 20 numbers from 350100 to 350119"]);
+        // A message with small numbers in it (field keys, counts) is not a list of ids.
+        let message = field_bytes(4, &[field_varint(1, 5), field_varint(2, 350_100)].concat());
+        let mut found = Found::default();
+        describe(&message, 0, "", &[], &mut found, &mut String::new());
+        assert!(found.lists.is_empty());
     }
 
     #[test]

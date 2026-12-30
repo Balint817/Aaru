@@ -36,6 +36,7 @@ mod good;
 mod game_launch;
 mod game_map;
 mod heights;
+mod home;
 mod levels;
 mod scenes;
 mod icons;

@@ -409,6 +409,7 @@ async function toggleCapture() {
 async function toggleLang() {
   const next = hub?.language === 'ru' ? 'en' : 'ru';
   await invoke('set_language', { lang: next });
+  window.AaruI18n?.setLang(next);
   await refreshAll();
 }
 
@@ -506,6 +507,14 @@ async function loadPageData(id, force = false) {
     } else {
       renderMats();
     }
+  } else if (id === 'home') {
+    if (!homeStatic) homeStatic = await invoke('get_home_static');
+    const fresh = await invoke('get_home_state');
+    const h = hashData(fresh);
+    if (!force && h === lastJson.home) return;
+    lastJson.home = h;
+    homeState = fresh;
+    renderHome();
   } else if (id === 'planner') {
     const fresh = await invoke('get_planner_data');
     const h = hashData(fresh);
@@ -4497,6 +4506,11 @@ async function openSettings(tab = 'general') {
         <div class="settings-pane ${tab==='diag'?'active':''}" id="sp-diag">
           <div class="kicker">Power Tools</div>
           <div class="list-row"><div><strong>Traffic Probe (запись трафика)</strong></div><span class="switch" onclick="this.classList.toggle('on');invoke('set_probe_enabled',{enabled:this.classList.contains('on')})"></span></div>
+          <div class="list-row"><div><strong>Метка в записи трафика</strong><div class="sub">Напишите, что сейчас сделаете, нажмите «Отметить» и сделайте это в течение 40 секунд</div></div></div>
+          <div style="display:flex;gap:8px;margin:6px 0 10px;">
+            <input id="probeMarkInput" style="flex:1;" placeholder="например: куплен чертёж Chair" onkeydown="if(event.key==='Enter')doProbeMark()">
+            <button class="btn btn-primary btn-sm" onclick="doProbeMark()">Отметить</button>
+          </div>
           <button class="btn btn-sm" onclick="invoke('open_folder',{kind:'logs'})">Открыть папку логов</button>
         </div>
       </div>
@@ -4546,7 +4560,7 @@ function renderSettingsUpdateLive() {
   };
   const sm = statusMap[u.status] || statusMap.idle;
   const lastCheck = u.last_checked_at
-    ? new Date(u.last_checked_at * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+    ? new Date(u.last_checked_at * 1000).toLocaleTimeString(hub?.language === 'en' ? 'en-GB' : 'ru-RU', { hour: '2-digit', minute: '2-digit' })
     : null;
 
   el.innerHTML = `
@@ -4802,6 +4816,14 @@ async function toggleAutostart(el) {
 async function confirmDelProfile(btn, uid) {
   if (btn.dataset.armed) { await invoke('delete_profile', { uid }); showToast('Профиль удалён', 'info'); closeModals(); await refreshAll(); }
   else { btn.dataset.armed = '1'; btn.textContent = 'Точно?'; }
+}
+async function doProbeMark() {
+  const el = document.getElementById('probeMarkInput');
+  const label = (el?.value || '').trim();
+  if (!label) return;
+  await invoke('debug_mark', { label });
+  el.value = '';
+  showToast('Метка записана: ' + label, 'ok');
 }
 async function doExportBackup() {
   try { const p = await invoke('export_backup_zip'); if (p) showToast('Бэкап сохранён: ' + p, 'ok'); }
@@ -5684,6 +5706,146 @@ function openCloseConfirmModal() {
       <button class="btn btn-danger btn-sm" onclick="closeModals();invoke('quit_app')">Закрыть Aaru</button>
     </div>`;
   openModal('modal-launch');
+}
+
+// ==================== TEAPOT (ЧАЙНИК) ====================
+// Furnishing-set planner: which set gives the most gifts per Realm Currency. The logic is in home_planner.js.
+let homeStatic = null;
+let homeState = null;
+const homeOpen = new Set();
+const homeOpts = Object.assign({ priceMode: 'discounted', includeBlocked: false, budget: '' }, (() => {
+  try { return JSON.parse(localStorage.getItem('aaru.home.opts') || '{}'); } catch (_) { return {}; }
+})());
+
+function homeSaveOpts() {
+  try { localStorage.setItem('aaru.home.opts', JSON.stringify(homeOpts)); } catch (_) {}
+}
+
+function homeCharNames() {
+  const out = new Set();
+  for (const full of (homeState && homeState.characters) || []) {
+    out.add(full);
+    const parts = full.split(/\s+/);
+    if (parts.length > 1) parts.forEach(p => out.add(p));
+  }
+  return out;
+}
+
+function homePlannerState() {
+  const m = (homeState && homeState.marks) || {};
+  return {
+    learnedSets: m.learned_sets || [],
+    learnedBlueprints: m.learned_blueprints || [],
+    owned: (homeState && homeState.owned) || {},
+    claimed: m.claimed || [],
+  };
+}
+
+async function homeToggle(el) {
+  await invoke('set_home_mark', { kind: el.dataset.kind, key: el.dataset.key, on: el.checked });
+  homeState = await invoke('get_home_state');
+  lastJson.home = hashData(homeState);
+  renderHome();
+}
+
+function homeSetOpt(key, value) {
+  homeOpts[key] = value;
+  homeSaveOpts();
+  renderHome();
+}
+
+function homeObtainText(o) {
+  if (!o) return '';
+  if (o.kind === 'buy') return `Тубби: ${grouped(o.cost)}`;
+  if (o.kind === 'direct') return `Тубби (предмет): ${grouped(o.cost)} за шт.`;
+  if (o.kind === 'chest') return 'Только из сундуков (случайно)';
+  if (o.kind === 'special') return o.how.join('; ');
+  return 'Источник неизвестен';
+}
+
+function homeRowHtml(r, index, planned) {
+  const open = homeOpen.has(r.key) ? 'open' : '';
+  const perK = r.cost > 0 ? ((r.gifts / r.cost) * 1000).toFixed(2) : null;
+  const costText = r.free ? 'Бесплатно' : `${grouped(r.cost)} монет`;
+  const blockers = r.blockers.length
+    ? `<div class="sub" style="color:var(--gold);margin-top:2px;">Нужно особым путём: ${r.blockers.map(b => `${esc(b.what)} — ${esc(b.how.join('; ') || 'неизвестно')}`).join(' · ')}</div>`
+    : '';
+  const parts = r.parts.map(p => `
+    <div class="list-row" style="padding:5px 0;gap:8px;align-items:center;">
+      <label style="display:flex;gap:8px;align-items:center;flex:1;min-width:0;">
+        <input type="checkbox" data-kind="${p.isSet ? 'set' : 'blueprint'}" data-key="${esc(p.key)}" ${p.known ? 'checked' : ''} onchange="homeToggle(this)">
+        <span>${esc(p.name)}${p.isSet ? '' : ` ×${p.qty}`}</span>
+      </label>
+      <span class="sub">${p.isSet ? '' : `есть ${p.owned}/${p.qty} · `}${esc(homeObtainText(p.obtain))}</span>
+    </div>`).join('');
+  const gifts = (r.allGifts || []).map(name => {
+    const claimed = !r.giftNames.includes(name);
+    return `<label class="pill" style="display:inline-flex;gap:6px;align-items:center;margin:2px 4px 2px 0;">
+      <input type="checkbox" data-kind="claimed" data-key="${esc(r.key + '|' + name)}" ${claimed ? 'checked' : ''} onchange="homeToggle(this)">${esc(name)}</label>`;
+  }).join('');
+  return `
+    <details class="card" style="margin-bottom:8px;padding:10px 14px;" ${open} ontoggle="this.open ? homeOpen.add('${r.key}') : homeOpen.delete('${r.key}')">
+      <summary style="cursor:pointer;display:flex;gap:12px;align-items:center;">
+        <strong style="min-width:26px;">${planned ? planned : index + 1}</strong>
+        <div style="flex:1;min-width:0;"><strong>${esc(r.name)}</strong>
+          <div class="sub">${r.place === 'indoor' ? 'Внутри' : r.place === 'outdoor' ? 'Снаружи' : ''} · подарков: ${r.gifts} · не хватает предметов: ${r.piecesMissing}</div>${blockers}</div>
+        <div style="text-align:right;"><strong>${costText}</strong>
+          <div class="sub">${perK ? `${perK} подарка / 1000` : r.free ? '' : '—'}</div></div>
+      </summary>
+      <div class="kicker" style="margin-top:10px;">Подарки (отметьте уже полученные)</div>
+      <div>${gifts || '<span class="sub">Нет ваших персонажей</span>'}</div>
+      <div class="kicker" style="margin-top:10px;">Что нужно (отметьте изученное)</div>
+      ${parts}
+    </details>`;
+}
+
+function renderHome() {
+  const root = document.getElementById('page-home');
+  if (!root) return;
+  if (!homeStatic || !(homeStatic.sets || []).length) {
+    root.innerHTML = `<div class="page-head"><div class="h1">Чайник</div></div>
+      <div class="card"><div class="sub">Данные о мебели не загружены. Запустите <code>python scripts/gen_furnishing_data.py</code> из корня проекта и пересоберите Aaru.</div></div>`;
+    return;
+  }
+  const budget = Number(homeOpts.budget) > 0 ? Number(homeOpts.budget) : null;
+  const opts = { priceMode: homeOpts.priceMode, includeBlocked: !!homeOpts.includeBlocked, budget };
+  const st = homePlannerState();
+  const chars = homeCharNames();
+  const rk = HomePlanner.rank(homeStatic, st, chars, opts);
+  const pl = HomePlanner.plan(homeStatic, st, chars, opts);
+  const dec = (homeState && homeState.decoded) || {};
+  const manual = !dec.blueprints || !dec.sets || !dec.gifts;
+  const bagCount = Object.values((homeState && homeState.owned) || {}).reduce((a, b) => a + b, 0);
+
+  const steps = pl.steps.length
+    ? pl.steps.map((s, i) => homeRowHtml(s, i, `${i + 1}.`)).join('')
+    : '<div class="card"><div class="sub">Нечего покупать: нет подходящих наборов или не хватает бюджета.</div></div>';
+
+  root.innerHTML = `
+    <div class="page-head">
+      <div><div class="h1">Чайник</div>
+      <div class="sub">Подарков за монету: какие наборы мебели выгоднее всего. Материалы не ограничены по времени, монеты — ограничены.</div></div>
+    </div>
+    <div class="card" style="margin-bottom:12px;">
+      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+        <label>Цена
+          <select onchange="homeSetOpt('priceMode', this.value)">
+            <option value="discounted" ${homeOpts.priceMode === 'discounted' ? 'selected' : ''}>Со скидкой Тубби</option>
+            <option value="list" ${homeOpts.priceMode === 'list' ? 'selected' : ''}>Полная цена</option>
+          </select></label>
+        <label>Бюджет (монеты Чайника)
+          <input type="number" min="0" style="width:110px;" value="${esc(homeOpts.budget)}" onchange="homeSetOpt('budget', this.value)"></label>
+        <label style="display:flex;gap:6px;align-items:center;">
+          <input type="checkbox" ${homeOpts.includeBlocked ? 'checked' : ''} onchange="homeSetOpt('includeBlocked', this.checked)">
+          Включать наборы с особыми чертежами</label>
+      </div>
+      <div class="sub" style="margin-top:8px;">Мебели в сумке: ${grouped(bagCount)} шт. (расставленная мебель в сумке не учитывается)${manual ? ' · Чертежи, наборы и полученные подарки пока отмечаются вручную: из трафика они не читаются.' : ''}</div>
+    </div>
+    <div class="kicker">Порядок покупки${pl.steps.length ? ` · итого ${grouped(pl.spent)} монет, ${pl.gifts} подарков` : ''}</div>
+    ${steps}
+    <div class="kicker" style="margin-top:16px;">Все наборы по выгоде</div>
+    ${rk.ok.map((r, i) => homeRowHtml(r, i)).join('') || '<div class="card"><div class="sub">Нет наборов с доступными подарками.</div></div>'}
+    ${rk.blocked.length ? `<div class="kicker" style="margin-top:16px;">Нужен особый путь (события, БП, зеркало Адепта и др.)</div>${rk.blocked.map((r, i) => homeRowHtml(r, i)).join('')}` : ''}`;
 }
 
 (async () => {
