@@ -9,6 +9,7 @@ use protobuf::Message as _;
 use serde::{Deserialize, Serialize};
 
 use crate::good::{self, fake_uninitialized_4th_line};
+use crate::home_decode::HomeKnown;
 use crate::profiles::{self, Profile, StoredAchievement};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -39,6 +40,7 @@ pub struct Roster {
     pub characters: Vec<AvatarInfo>,
     pub items: Vec<Item>,
     pub mora: Option<u64>,
+    pub home: HomeKnown,
 }
 
 pub struct PlayerData {
@@ -47,6 +49,8 @@ pub struct PlayerData {
     characters: Vec<AvatarInfo>,
     items: Vec<Item>,
     mora: Option<u64>,
+    /// Blueprints, gifts and placed furnishings of the teapot.
+    home: HomeKnown,
     /// Sizes of the full lists taken in the current connection.  Partial
     /// updates look like full lists, and are told apart by being much smaller.
     character_baseline: usize,
@@ -63,6 +67,7 @@ impl PlayerData {
             characters: Vec::new(),
             items: Vec::new(),
             mora: None,
+            home: HomeKnown::default(),
             character_baseline: 0,
             item_baseline: 0,
             character_equip_guid_map: HashMap::new(),
@@ -85,7 +90,16 @@ impl PlayerData {
             characters: self.characters.clone(),
             items: self.items.clone(),
             mora: self.mora,
+            home: self.home.clone(),
         }
+    }
+
+    /// Takes in what a message said of the teapot.  Returns whether anything is new.
+    pub fn apply_home(&mut self, event: &crate::home_decode::Event) -> bool {
+        let items = &self.items;
+        self.home.apply(event, crate::home::catalog(), |guid| {
+            items.iter().find(|item| item.guid == guid).map(|item| item.item_id)
+        })
     }
 
     /// Forgets everything, for when the data is of another account.
@@ -94,6 +108,7 @@ impl PlayerData {
         self.characters.clear();
         self.items.clear();
         self.mora = None;
+        self.home = HomeKnown::default();
         self.character_equip_guid_map.clear();
         self.character_baseline = 0;
         self.item_baseline = 0;
@@ -112,6 +127,7 @@ impl PlayerData {
     pub fn load_profile(&mut self, profile: &Profile) {
         self.clear();
         self.mora = profile.mora;
+        self.home = profile.home.clone();
         self.items = profile
             .items
             .iter()
@@ -150,6 +166,10 @@ impl PlayerData {
         let now = profiles::now();
         if self.mora.is_some() {
             profile.mora = self.mora;
+        }
+        // Nothing seen is not the same as nothing there: what is stored is then kept.
+        if self.home != HomeKnown::default() {
+            profile.home = self.home.clone();
         }
         if items {
             profile.items = self
@@ -253,6 +273,8 @@ impl PlayerData {
         }
         self.item_baseline = items.len();
         self.items = items.into();
+        // What was bought is in this list.
+        self.home.bought.clear();
         true
     }
 

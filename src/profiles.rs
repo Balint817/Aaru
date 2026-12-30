@@ -84,6 +84,10 @@ pub struct Profile {
     pub achievements: Vec<StoredAchievement>,
     #[serde(default)]
     pub achievements_at: Option<String>,
+
+    /// Blueprints, gifts and placed furnishings of the teapot.
+    #[serde(default)]
+    pub home: crate::home_decode::HomeKnown,
 }
 
 /// What a profile holds, for listing them.

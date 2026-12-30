@@ -1,0 +1,487 @@
+//! Reading the Serenitea Pot from the game's messages.
+//!
+//! Messages are recognised by their make-up, not by command ids (those change with every version): the
+//! shape has to be exact, and every id in it has to be one the game tables know.  How each was found is in
+//! `docs/home-discovery.md`.
+//!
+//! This module only needs `std`, `serde` and `serde_json`, so that it can be tried on its own.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+const REALM_DEPOT: u64 = 1048;
+
+/// What is known of one account's teapot.  Kept in its profile.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeKnown {
+    /// Furnishing ids whose blueprint is learned.
+    pub learned_furnishings: BTreeSet<u32>,
+    /// Set ids whose blueprint is learned.
+    pub learned_sets: BTreeSet<u32>,
+    /// Ids of the gift events already claimed (one per set and character).
+    pub claimed: BTreeSet<u32>,
+    /// Furnishing id -> how many stand in the teapot.
+    pub placed: BTreeMap<u32, u32>,
+    /// Furnishings bought as finished items since the last full item list.
+    pub bought: BTreeMap<u32, u32>,
+    /// Whether the full lists were seen at least once.
+    pub has_furnishings: bool,
+    pub has_sets: bool,
+    pub has_claimed: bool,
+    pub has_placed: bool,
+}
+
+/// The ids the game tables know, to tell the messages apart.
+#[derive(Default)]
+pub struct Catalog {
+    furnishings: HashSet<u32>,
+    craftable: HashSet<u32>,
+    sets: HashSet<u32>,
+    /// Gift event id -> the character who gives it.
+    events: HashMap<u32, u32>,
+    furnishing_blueprints: HashMap<u32, u32>,
+    set_blueprints: HashMap<u32, u32>,
+}
+
+impl Catalog {
+    /// From the contents of `furnishing_data.json`.
+    pub fn from_data(data: &serde_json::Value) -> Self {
+        let mut catalog = Self::default();
+        let number = |value: &serde_json::Value| value.as_u64().and_then(|n| u32::try_from(n).ok());
+        for set in data["sets"].as_array().into_iter().flatten() {
+            let Some(id) = number(&set["id"]) else {
+                continue;
+            };
+            catalog.sets.insert(id);
+            if let Some(item) = number(&set["blueprint_item"]) {
+                catalog.set_blueprints.insert(item, id);
+            }
+            for character in set["characters"].as_array().into_iter().flatten() {
+                if let (Some(event), Some(avatar)) =
+                    (number(&character["event"]), number(&character["id"]))
+                {
+                    catalog.events.insert(event, avatar);
+                }
+            }
+        }
+        for furnishing in data["furnishings"].as_array().into_iter().flatten() {
+            let Some(id) = number(&furnishing["id"]) else {
+                continue;
+            };
+            catalog.furnishings.insert(id);
+            if furnishing["craftable"].as_bool() == Some(true) {
+                catalog.craftable.insert(id);
+            }
+            if let Some(item) = number(&furnishing["blueprint_item"]) {
+                catalog.furnishing_blueprints.insert(item, id);
+            }
+        }
+        catalog
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    LearnedFurnishings(Vec<u32>),
+    LearnedSets(Vec<u32>),
+    ClaimedList(Vec<u32>),
+    Claimed(u32),
+    /// Everything that stands in the teapot.
+    Placed(Vec<(u32, u32)>),
+    /// What stands in one area, as it was saved.
+    Layout(BTreeMap<u32, u32>),
+    Bought {
+        item: u32,
+        count: u32,
+    },
+    /// An item of the bag was used (which may be a blueprint).
+    Used {
+        guid: u64,
+    },
+    /// The game says which blueprint item was used.
+    Unlocked {
+        item: u32,
+    },
+}
+
+impl Event {
+    /// A full list, as sent when logging in: it says which account's data this is.
+    pub fn is_list(&self) -> bool {
+        match self {
+            Event::LearnedFurnishings(ids) => ids.len() > 1,
+            Event::LearnedSets(_) | Event::ClaimedList(_) | Event::Placed(_) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Value<'a> {
+    Number(u64),
+    Bytes(&'a [u8]),
+    Fixed,
+}
+
+type Fields<'a> = Vec<(u64, Value<'a>)>;
+
+fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte < 0x80 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn fields(bytes: &[u8]) -> Option<Fields<'_>> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    while at < bytes.len() {
+        let key = varint(bytes, &mut at)?;
+        let value = match key & 7 {
+            0 => Value::Number(varint(bytes, &mut at)?),
+            2 => {
+                let length = usize::try_from(varint(bytes, &mut at)?).ok()?;
+                let end = at.checked_add(length)?;
+                let part = bytes.get(at..end)?;
+                at = end;
+                Value::Bytes(part)
+            }
+            kind @ (1 | 5) => {
+                at += if kind == 1 { 8 } else { 4 };
+                if at > bytes.len() {
+                    return None;
+                }
+                Value::Fixed
+            }
+            _ => return None,
+        };
+        if key >> 3 == 0 {
+            return None;
+        }
+        out.push((key >> 3, value));
+    }
+    Some(out)
+}
+
+fn number(fields: &Fields, field: u64) -> Option<u64> {
+    fields.iter().find_map(|(f, v)| match v {
+        Value::Number(n) if *f == field => Some(*n),
+        _ => None,
+    })
+}
+
+fn parts<'a>(list: &Fields<'a>, field: u64) -> impl Iterator<Item = &'a [u8]> {
+    list.iter().filter_map(move |(f, v)| match v {
+        Value::Bytes(b) if *f == field => Some(*b),
+        _ => None,
+    })
+}
+
+fn part<'a>(list: &Fields<'a>, field: u64) -> Option<Fields<'a>> {
+    fields(parts(list, field).next()?)
+}
+
+fn small(value: u64) -> Option<u32> {
+    u32::try_from(value).ok()
+}
+
+/// A packed list in which every number is one of `known`.
+fn known_list(bytes: &[u8], known: impl Fn(u32) -> bool) -> Option<Vec<u32>> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    while at < bytes.len() {
+        let id = small(varint(bytes, &mut at)?)?;
+        if !known(id) {
+            return None;
+        }
+        out.push(id);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// What a message says of the teapot, if it is one that does.
+pub fn parse(message: &[u8], catalog: &Catalog) -> Option<Event> {
+    let all = fields(message)?;
+    // Fields 3 and 6, when they are plain numbers, are the message's header (sequence and time).
+    let body: Fields = all
+        .into_iter()
+        .filter(|(f, v)| !(matches!(f, 3 | 6) && matches!(v, Value::Number(_))))
+        .collect();
+    let only = |allowed: &[u64]| body.iter().all(|(f, _)| allowed.contains(f));
+    let numbers: Vec<(u64, u64)> = body
+        .iter()
+        .filter_map(|(f, v)| match v {
+            Value::Number(n) => Some((*f, *n)),
+            _ => None,
+        })
+        .collect();
+    let all_numbers = numbers.len() == body.len();
+
+    match body.as_slice() {
+        // Claimed gifts, at login.
+        [(7, Value::Bytes(list))]
+            if known_list(list, |id| catalog.events.contains_key(&id)).is_some() =>
+        {
+            return known_list(list, |id| catalog.events.contains_key(&id)).map(Event::ClaimedList);
+        }
+        // Learned blueprints of furnishings, alone or with a flag beside them.
+        [(7, Value::Bytes(list))] | [(7, Value::Bytes(list)), (8, Value::Number(_))] => {
+            return known_list(list, |id| catalog.craftable.contains(&id))
+                .map(Event::LearnedFurnishings);
+        }
+        // Learned blueprints of sets.
+        [(1, Value::Bytes(list)), (5, Value::Number(1))] => {
+            let ids = known_list(list, |id| catalog.sets.contains(&id))?;
+            return (ids.len() >= 5).then_some(Event::LearnedSets(ids));
+        }
+        _ => {}
+    }
+
+    if all_numbers && body.len() == 2 {
+        // A gift was claimed: who, and which.
+        if only(&[2, 12]) {
+            let avatar = small(number(&body, 2)?)?;
+            let event = small(number(&body, 12)?)?;
+            return (catalog.events.get(&event) == Some(&avatar)).then_some(Event::Claimed(event));
+        }
+        // An item was used.
+        if only(&[4, 12]) {
+            return Some(Event::Used {
+                guid: number(&body, 4)?,
+            });
+        }
+        // The answer to it: the item, and which one of the bag it was.
+        if only(&[8, 13]) {
+            let item = small(number(&body, 8)?)?;
+            let blueprint = catalog.furnishing_blueprints.contains_key(&item)
+                || catalog.set_blueprints.contains_key(&item);
+            return (blueprint && number(&body, 13)? > u64::from(u32::MAX))
+                .then_some(Event::Unlocked { item });
+        }
+    }
+
+    // Everything that stands in the teapot, sent on the way in.
+    if body.len() >= 3 && only(&[5]) {
+        return placed(&body, catalog).map(Event::Placed);
+    }
+
+    // A purchase at the Realm Depot.
+    if only(&[6, 11]) && number(&body, 11) == Some(REALM_DEPOT) {
+        return purchase(&body);
+    }
+
+    // An area of the teapot, as it is saved.
+    if only(&[2]) && body.len() == 1 {
+        return layout(&body, catalog).map(Event::Layout);
+    }
+    None
+}
+
+fn placed(body: &Fields, catalog: &Catalog) -> Option<Vec<(u32, u32)>> {
+    let mut out = Vec::with_capacity(body.len());
+    for (_, value) in body {
+        let Value::Bytes(bytes) = value else {
+            return None;
+        };
+        let entry = fields(bytes)?;
+        if entry.len() != 2 {
+            return None;
+        }
+        let id = small(number(&entry, 1)?)?;
+        let count = small(number(&entry, 2)?)?;
+        if !catalog.furnishings.contains(&id) {
+            return None;
+        }
+        out.push((id, count));
+    }
+    Some(out)
+}
+
+fn purchase(body: &Fields) -> Option<Event> {
+    let shop = part(body, 6)?;
+    // One thing bought; the list of the whole shop has many.
+    if parts(&shop, 4).count() != 1 {
+        return None;
+    }
+    let times = number(&shop, 9)?;
+    let goods = part(&shop, 4)?;
+    let got = part(&goods, 9)?;
+    let item = small(number(&got, 1)?)?;
+    let count = small(number(&got, 2)?.checked_mul(times)?)?;
+    Some(Event::Bought { item, count })
+}
+
+fn layout(body: &Fields, catalog: &Catalog) -> Option<BTreeMap<u32, u32>> {
+    let area = part(body, 2)?;
+    number(&area, 14)?;
+    let blocks = part(&area, 15)?;
+    let mut out = BTreeMap::new();
+    for bytes in parts(&blocks, 9) {
+        let piece = fields(bytes)?;
+        let id = small(number(&piece, 1)?)?;
+        number(&piece, 8)?;
+        if !catalog.furnishings.contains(&id) {
+            return None;
+        }
+        *out.entry(id).or_insert(0) += 1;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+impl HomeKnown {
+    /// Takes in what a message said.  `item_of` tells which item of the bag a guid is.
+    /// Returns whether anything is new.
+    pub fn apply(
+        &mut self,
+        event: &Event,
+        catalog: &Catalog,
+        item_of: impl Fn(u64) -> Option<u32>,
+    ) -> bool {
+        let before = self.clone();
+        match event {
+            Event::LearnedFurnishings(ids) => {
+                self.learned_furnishings.extend(ids);
+                self.has_furnishings |= ids.len() > 1;
+            }
+            Event::LearnedSets(ids) => {
+                self.learned_sets.extend(ids);
+                self.has_sets = true;
+            }
+            Event::ClaimedList(ids) => {
+                self.claimed.extend(ids);
+                self.has_claimed = true;
+            }
+            Event::Claimed(event) => {
+                self.claimed.insert(*event);
+            }
+            Event::Placed(list) => {
+                self.placed = list.iter().copied().collect();
+                self.has_placed = true;
+            }
+            Event::Layout(area) => {
+                // One area is told, not the whole teapot, so nothing is taken away.
+                for (id, count) in area {
+                    let placed = self.placed.entry(*id).or_insert(0);
+                    *placed = (*placed).max(*count);
+                }
+            }
+            Event::Bought { item, count } => {
+                self.learn(*item, catalog);
+                if catalog.furnishings.contains(item) {
+                    *self.bought.entry(*item).or_insert(0) += count;
+                }
+            }
+            Event::Used { guid } => {
+                if let Some(item) = item_of(*guid) {
+                    self.learn(item, catalog);
+                }
+            }
+            Event::Unlocked { item } => self.learn(*item, catalog),
+        }
+        *self != before
+    }
+
+    /// A blueprint item was bought or used.
+    fn learn(&mut self, item: u32, catalog: &Catalog) {
+        if let Some(set) = catalog.set_blueprints.get(&item) {
+            self.learned_sets.insert(*set);
+        }
+        if let Some(furnishing) = catalog.furnishing_blueprints.get(&item) {
+            self.learned_furnishings.insert(*furnishing);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn number_field(field: u64, value: u64) -> Vec<u8> {
+        let mut out = encode(field << 3);
+        out.extend(encode(value));
+        out
+    }
+
+    fn bytes_field(field: u64, value: &[u8]) -> Vec<u8> {
+        let mut out = encode(field << 3 | 2);
+        out.extend(encode(value.len() as u64));
+        out.extend_from_slice(value);
+        out
+    }
+
+    fn encode(mut value: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        while value >= 0x80 {
+            out.push(value as u8 | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+        out
+    }
+
+    fn catalog() -> Catalog {
+        Catalog::from_data(&serde_json::json!({
+            "sets": [{"id": 103, "blueprint_item": 350103, "characters": [{"id": 10000097, "event": 9101}]}],
+            "furnishings": [{"id": 361413, "craftable": true, "blueprint_item": 381413}, {"id": 360101, "craftable": false}],
+        }))
+    }
+
+    fn with_header(mut body: Vec<u8>) -> Vec<u8> {
+        let mut out = number_field(3, 5);
+        out.extend(number_field(6, 1_798_631_550_825));
+        out.append(&mut body);
+        out
+    }
+
+    #[test]
+    fn a_claim_is_read_only_from_the_right_character() {
+        let claim =
+            |avatar| with_header([number_field(2, avatar), number_field(12, 9101)].concat());
+        assert_eq!(
+            parse(&claim(10000097), &catalog()),
+            Some(Event::Claimed(9101))
+        );
+        assert_eq!(parse(&claim(10000002), &catalog()), None);
+    }
+
+    #[test]
+    fn a_blueprint_bought_is_learned() {
+        let got = [number_field(1, 350103), number_field(2, 1)].concat();
+        let goods = bytes_field(9, &got);
+        let shop = [bytes_field(4, &goods), number_field(9, 1)].concat();
+        let message = with_header([bytes_field(6, &shop), number_field(11, 1048)].concat());
+        let event = parse(&message, &catalog()).unwrap();
+        let mut known = HomeKnown::default();
+        assert!(known.apply(&event, &catalog(), |_| None));
+        assert!(known.learned_sets.contains(&103));
+        assert!(!known.apply(&event, &catalog(), |_| None));
+    }
+
+    #[test]
+    fn a_blueprint_used_from_the_bag_is_learned() {
+        let message = with_header(
+            [
+                number_field(4, 3_312_167_843_966_913_094),
+                number_field(12, 1),
+            ]
+            .concat(),
+        );
+        let event = parse(&message, &catalog()).unwrap();
+        let mut known = HomeKnown::default();
+        assert!(known.apply(&event, &catalog(), |_| Some(381413)));
+        assert!(known.learned_furnishings.contains(&361413));
+    }
+
+    #[test]
+    fn a_list_with_an_unknown_id_is_not_taken() {
+        let message = with_header(bytes_field(7, &[encode(361413), encode(5)].concat()));
+        assert_eq!(parse(&message, &catalog()), None);
+    }
+}

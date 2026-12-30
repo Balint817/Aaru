@@ -5709,93 +5709,74 @@ function openCloseConfirmModal() {
 }
 
 // ==================== TEAPOT (ЧАЙНИК) ====================
-// Furnishing-set planner: which set gives the most gifts per Realm Currency. The logic is in home_planner.js.
+// Furnishing-set planner: which sets give the most gifts per Realm Currency. The logic is in home_planner.js.
 let homeStatic = null;
 let homeState = null;
 const homeOpen = new Set();
-const homeOpts = Object.assign({ priceMode: 'discounted', includeBlocked: false, budget: '' }, (() => {
+const homeOpts = Object.assign({ includeBlocked: false, budget: '' }, (() => {
   try { return JSON.parse(localStorage.getItem('aaru.home.opts') || '{}'); } catch (_) { return {}; }
 })());
 
-function homeSaveOpts() {
-  try { localStorage.setItem('aaru.home.opts', JSON.stringify(homeOpts)); } catch (_) {}
-}
-
-function homeCharNames() {
-  const out = new Set();
-  for (const full of (homeState && homeState.characters) || []) {
-    out.add(full);
-    const parts = full.split(/\s+/);
-    if (parts.length > 1) parts.forEach(p => out.add(p));
-  }
-  return out;
-}
-
-function homePlannerState() {
-  const m = (homeState && homeState.marks) || {};
-  return {
-    learnedSets: m.learned_sets || [],
-    learnedBlueprints: m.learned_blueprints || [],
-    owned: (homeState && homeState.owned) || {},
-    claimed: m.claimed || [],
-  };
-}
-
-async function homeToggle(el) {
-  await invoke('set_home_mark', { kind: el.dataset.kind, key: el.dataset.key, on: el.checked });
-  homeState = await invoke('get_home_state');
-  lastJson.home = hashData(homeState);
-  renderHome();
-}
-
 function homeSetOpt(key, value) {
   homeOpts[key] = value;
-  homeSaveOpts();
+  try { localStorage.setItem('aaru.home.opts', JSON.stringify(homeOpts)); } catch (_) {}
   renderHome();
 }
 
-function homeObtainText(o) {
-  if (!o) return '';
-  if (o.kind === 'buy') return `Тубби: ${grouped(o.cost)}`;
-  if (o.kind === 'direct') return `Тубби (предмет): ${grouped(o.cost)} за шт.`;
-  if (o.kind === 'chest') return 'Только из сундуков (случайно)';
-  if (o.kind === 'special') return o.how.join('; ');
-  return 'Источник неизвестен';
+function homeCoins(n) {
+  return grouped(Math.round(n));
 }
 
-function homeRowHtml(r, index, planned) {
-  const open = homeOpen.has(r.key) ? 'open' : '';
-  const perK = r.cost > 0 ? ((r.gifts / r.cost) * 1000).toFixed(2) : null;
-  const costText = r.free ? 'Бесплатно' : `${grouped(r.cost)} монет`;
+function homePartText(p) {
+  if (p.via === 'have') return 'уже есть';
+  if (p.via === 'learned') return 'чертёж изучен';
+  if (p.via === 'blueprint') return `купить чертёж: ${homeCoins(p.price)}`;
+  if (p.via === 'direct') return `купить предметы: ${homeCoins(p.price)}`;
+  return 'за монеты не купить';
+}
+
+function homeBlockerText(b) {
+  if (b.isSet) return 'чертёж набора не продаётся за монеты';
+  const how = b.how.length ? ` — ${esc(b.how.join('; '))}` : ' — источник неизвестен';
+  return `${esc(b.name)}${how}`;
+}
+
+function homeRowHtml(r, place, list) {
+  const key = `${list}:${r.id}`;
+  const open = homeOpen.has(key) ? 'open' : '';
+  const value = r.cost > 0 ? `${(r.value * 1000).toFixed(2)} подарка / 1000` : '';
+  const price = r.cost > 0 ? `${homeCoins(r.cost)} монет` : 'Бесплатно';
+  const cash = Math.round(r.cash) !== Math.round(r.cost) ? `<div class="sub">сразу заплатить: ${homeCoins(r.cash)}</div>` : '';
   const blockers = r.blockers.length
-    ? `<div class="sub" style="color:var(--gold);margin-top:2px;">Нужно особым путём: ${r.blockers.map(b => `${esc(b.what)} — ${esc(b.how.join('; ') || 'неизвестно')}`).join(' · ')}</div>`
+    ? `<div class="sub" style="color:var(--gold);margin-top:2px;">Нужно особым путём: ${r.blockers.map(homeBlockerText).join(' · ')}</div>`
     : '';
+  const notes = r.notes.map(n => `<div class="sub">${esc(n.name)}: в день продают не больше ${n.daily}, не хватает ${n.missing}</div>`).join('');
+  const shared = r.sharedWith.length
+    ? `<div class="sub" style="margin-top:6px;">Общие покупки с наборами: ${r.sharedWith.map(esc).join(', ')}</div>`
+    : '';
+  const who = r.left.map(c => `<span class="pill" style="margin:2px 4px 2px 0;">${esc(c.name)}</span>`).join('');
+  const setLine = `
+    <div class="list-row" style="padding:5px 10px;gap:8px;">
+      <span style="flex:1;min-width:0;">Чертёж набора</span>
+      <span class="sub">${r.setLearned ? 'чертёж изучен' : r.set.shop ? `купить чертёж: ${homeCoins(r.set.shop.price)}` : 'за монеты не купить'}</span>
+    </div>`;
   const parts = r.parts.map(p => `
-    <div class="list-row" style="padding:5px 0;gap:8px;align-items:center;">
-      <label style="display:flex;gap:8px;align-items:center;flex:1;min-width:0;">
-        <input type="checkbox" data-kind="${p.isSet ? 'set' : 'blueprint'}" data-key="${esc(p.key)}" ${p.known ? 'checked' : ''} onchange="homeToggle(this)">
-        <span>${esc(p.name)}${p.isSet ? '' : ` ×${p.qty}`}</span>
-      </label>
-      <span class="sub">${p.isSet ? '' : `есть ${p.owned}/${p.qty} · `}${esc(homeObtainText(p.obtain))}</span>
+    <div class="list-row" style="padding:5px 10px;gap:8px;">
+      <span style="flex:1;min-width:0;">${esc(p.name)} ×${p.qty}</span>
+      <span class="sub">есть ${p.have}/${p.qty} · ${homePartText(p)}</span>
     </div>`).join('');
-  const gifts = (r.allGifts || []).map(name => {
-    const claimed = !r.giftNames.includes(name);
-    return `<label class="pill" style="display:inline-flex;gap:6px;align-items:center;margin:2px 4px 2px 0;">
-      <input type="checkbox" data-kind="claimed" data-key="${esc(r.key + '|' + name)}" ${claimed ? 'checked' : ''} onchange="homeToggle(this)">${esc(name)}</label>`;
-  }).join('');
   return `
-    <details class="card" style="margin-bottom:8px;padding:10px 14px;" ${open} ontoggle="this.open ? homeOpen.add('${r.key}') : homeOpen.delete('${r.key}')">
+    <details class="card" style="margin-bottom:8px;padding:10px 14px;" ${open} ontoggle="this.open ? homeOpen.add('${key}') : homeOpen.delete('${key}')">
       <summary style="cursor:pointer;display:flex;gap:12px;align-items:center;">
-        <strong style="min-width:26px;">${planned ? planned : index + 1}</strong>
+        <strong style="min-width:26px;">${place}</strong>
         <div style="flex:1;min-width:0;"><strong>${esc(r.name)}</strong>
-          <div class="sub">${r.place === 'indoor' ? 'Внутри' : r.place === 'outdoor' ? 'Снаружи' : ''} · подарков: ${r.gifts} · не хватает предметов: ${r.piecesMissing}</div>${blockers}</div>
-        <div style="text-align:right;"><strong>${costText}</strong>
-          <div class="sub">${perK ? `${perK} подарка / 1000` : r.free ? '' : '—'}</div></div>
+          <div class="sub">подарков: ${r.gifts} · не хватает предметов: ${r.pieces}</div>${blockers}</div>
+        <div style="text-align:right;"><strong>${price}</strong><div class="sub">${value}</div>${cash}</div>
       </summary>
-      <div class="kicker" style="margin-top:10px;">Подарки (отметьте уже полученные)</div>
-      <div>${gifts || '<span class="sub">Нет ваших персонажей</span>'}</div>
-      <div class="kicker" style="margin-top:10px;">Что нужно (отметьте изученное)</div>
-      ${parts}
+      <div class="kicker" style="margin-top:10px;">Кто ещё не дарил</div>
+      <div>${who}</div>
+      <div class="kicker" style="margin-top:10px;">Что нужно</div>
+      ${setLine}${parts}${notes}${shared}
     </details>`;
 }
 
@@ -5807,45 +5788,50 @@ function renderHome() {
       <div class="card"><div class="sub">Данные о мебели не загружены. Запустите <code>python scripts/gen_furnishing_data.py</code> из корня проекта и пересоберите Aaru.</div></div>`;
     return;
   }
-  const budget = Number(homeOpts.budget) > 0 ? Number(homeOpts.budget) : null;
-  const opts = { priceMode: homeOpts.priceMode, includeBlocked: !!homeOpts.includeBlocked, budget };
-  const st = homePlannerState();
-  const chars = homeCharNames();
-  const rk = HomePlanner.rank(homeStatic, st, chars, opts);
-  const pl = HomePlanner.plan(homeStatic, st, chars, opts);
-  const dec = (homeState && homeState.decoded) || {};
-  const manual = !dec.blueprints || !dec.sets || !dec.gifts;
-  const bagCount = Object.values((homeState && homeState.owned) || {}).reduce((a, b) => a + b, 0);
+  const state = homeState || {};
+  const budget = String(homeOpts.budget).trim() !== '' && Number(homeOpts.budget) >= 0 ? Number(homeOpts.budget) : null;
+  const opts = { includeBlocked: !!homeOpts.includeBlocked, budget };
+  const rk = HomePlanner.rank(homeStatic, state, opts);
+  const pl = HomePlanner.plan(homeStatic, state, opts);
+
+  const dec = state.decoded || {};
+  const unread = [
+    !(state.characters || []).length && 'персонажи',
+    !dec.bag && 'инвентарь',
+    !dec.furnishings && 'изученные чертежи мебели',
+    !dec.sets && 'изученные наборы',
+    !dec.claimed && 'полученные подарки',
+    !dec.placed && 'расставленная мебель',
+  ].filter(Boolean);
+  const warning = unread.length
+    ? `<div class="sub" style="color:var(--gold);margin-top:8px;">Ещё не прочитано из игры: ${unread.map(x => `<span>${x}</span>`).join(', ')}. Перезайдите в игру при запущенном захвате.</div>`
+    : '';
 
   const steps = pl.steps.length
-    ? pl.steps.map((s, i) => homeRowHtml(s, i, `${i + 1}.`)).join('')
+    ? pl.steps.map((s, i) => homeRowHtml(s, `${i + 1}.`, 'plan')).join('')
     : '<div class="card"><div class="sub">Нечего покупать: нет подходящих наборов или не хватает бюджета.</div></div>';
 
   root.innerHTML = `
     <div class="page-head">
       <div><div class="h1">Чайник</div>
-      <div class="sub">Подарков за монету: какие наборы мебели выгоднее всего. Материалы не ограничены по времени, монеты — ограничены.</div></div>
+      <div class="sub">Какие наборы мебели дают больше всего подарков за монеты Чайника.</div></div>
     </div>
     <div class="card" style="margin-bottom:12px;">
       <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
-        <label>Цена
-          <select onchange="homeSetOpt('priceMode', this.value)">
-            <option value="discounted" ${homeOpts.priceMode === 'discounted' ? 'selected' : ''}>Со скидкой Тубби</option>
-            <option value="list" ${homeOpts.priceMode === 'list' ? 'selected' : ''}>Полная цена</option>
-          </select></label>
         <label>Бюджет (монеты Чайника)
           <input type="number" min="0" style="width:110px;" value="${esc(homeOpts.budget)}" onchange="homeSetOpt('budget', this.value)"></label>
         <label style="display:flex;gap:6px;align-items:center;">
           <input type="checkbox" ${homeOpts.includeBlocked ? 'checked' : ''} onchange="homeSetOpt('includeBlocked', this.checked)">
           Включать наборы с особыми чертежами</label>
       </div>
-      <div class="sub" style="margin-top:8px;">Мебели в сумке: ${grouped(bagCount)} шт. (расставленная мебель в сумке не учитывается)${manual ? ' · Чертежи, наборы и полученные подарки пока отмечаются вручную: из трафика они не читаются.' : ''}</div>
+      <div class="sub" style="margin-top:8px;">Цена набора делит общие покупки между наборами: поставьте один, заберите подарки, уберите и поставьте следующий.</div>
+      ${warning}
     </div>
-    <div class="kicker">Порядок покупки${pl.steps.length ? ` · итого ${grouped(pl.spent)} монет, ${pl.gifts} подарков` : ''}</div>
+    <div class="kicker">Порядок покупки${pl.steps.length ? ` · итого ${homeCoins(pl.spent)} монет, ${pl.gifts} подарков` : ''}</div>
     ${steps}
     <div class="kicker" style="margin-top:16px;">Все наборы по выгоде</div>
-    ${rk.ok.map((r, i) => homeRowHtml(r, i)).join('') || '<div class="card"><div class="sub">Нет наборов с доступными подарками.</div></div>'}
-    ${rk.blocked.length ? `<div class="kicker" style="margin-top:16px;">Нужен особый путь (события, БП, зеркало Адепта и др.)</div>${rk.blocked.map((r, i) => homeRowHtml(r, i)).join('')}` : ''}`;
+    ${rk.ok.map((r, i) => homeRowHtml(r, i + 1, 'all')).join('') || '<div class="card"><div class="sub">Нет наборов с доступными подарками.</div></div>'}
+    ${rk.blocked.length ? `<div class="kicker" style="margin-top:16px;">Нужен особый путь</div>${rk.blocked.map((r, i) => homeRowHtml(r, i + 1, 'blocked')).join('')}` : ''}`;
 }
 
 (async () => {

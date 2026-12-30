@@ -908,6 +908,15 @@ impl Monitor {
         for command in commands {
             *self.command_counts.entry(command.command_id).or_insert(0) += 1;
             crate::probe::observe(command.command_id, &command.proto_data);
+            // The teapot: blueprints, gifts and placed furnishings.
+            if let Some(event) = guarded("teapot", || crate::home_decode::parse(&command.proto_data, crate::home::catalog())) {
+                if event.is_list() {
+                    self.switch_to_session_account();
+                }
+                if self.player_data.apply_home(&event) {
+                    has_new_data = true;
+                }
+            }
             let _span = tracing::info_span!("packet id {}", command.command_id);
 
             // The state of the quests: written down (the whole list comes when logging in), so

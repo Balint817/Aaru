@@ -37,6 +37,7 @@ mod game_launch;
 mod game_map;
 mod heights;
 mod home;
+mod home_decode;
 mod levels;
 mod scenes;
 mod icons;

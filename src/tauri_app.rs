@@ -3740,20 +3740,7 @@ fn get_home_static() -> serde_json::Value {
 #[tauri::command]
 fn get_home_state(backend: tauri::State<'_, Arc<Backend>>) -> crate::home::HomeState {
     let state = backend.state_rx.borrow().clone();
-    let uid = state.profile.as_ref().map(|p| p.uid).unwrap_or(0);
-    crate::home::snapshot(&state.roster, uid)
-}
-
-#[tauri::command]
-fn set_home_mark(backend: tauri::State<'_, Arc<Backend>>, kind: String, key: String, on: bool) {
-    let uid = backend
-        .state_rx
-        .borrow()
-        .profile
-        .as_ref()
-        .map(|p| p.uid)
-        .unwrap_or(0);
-    crate::home::mark(uid, &kind, &key, on);
+    crate::home::snapshot(&state.roster)
 }
 
 #[tauri::command]
@@ -6135,7 +6122,6 @@ pub fn run(
             debug_mark,
             get_home_static,
             get_home_state,
-            set_home_mark,
             set_sidebar_collapsed,
             open_folder,
             open_external_url,

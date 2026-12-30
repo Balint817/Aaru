@@ -1,40 +1,23 @@
-"""Offline check of the parsing in gen_furnishing_data.py against HTML shaped like the wiki's output.
-The HTML below is hand-made from what the pages show; it proves the parser logic, not the live layout:
-run gen_furnishing_data.py itself to see the wiki's own counts checked."""
-import sys, os
-sys.path.insert(0, os.path.dirname(__file__))
 import gen_furnishing_data as g
 
-SETS = """<table class="wikitable"><tr><th>Name</th><th>Components</th><th>Characters</th></tr>
-<tr><td>Garb for Glorious Gourmet</td><td><a title="x">"Chill Afternoon Tea Time"</a> \u00d72 <a title="y">Restaurant Rug: "Bathing in the Breeze"</a> \u00d74</td>
-<td><a title="Furina">Furina</a><br><a title="Raiden Shogun">Raiden</a><br><a title="Yun Jin">Yun Jin</a></td></tr></table>
-<table><tr><td>Gift Set</td></tr><tr><td>Exterior</td><td><a title="Glittering Street">Glittering Street</a></td></tr>
-<tr><td>Interior</td><td><a title="Garb for Glorious Gourmet">Garb</a></td></tr></table>"""
-BP = """<h2>Adeptal Mirror<span class="mw-editsection">[edit]</span></h2><p>There are <b>2</b> Adeptal Mirror Blueprints:</p>
-<table><tr><th>Item</th><th>Adeptal Mirror Round</th></tr><tr><td>Blueprint: Tea Talk</td><td>1</td></tr><tr><td>Blueprint: Busy Kitchen</td><td>3</td></tr></table>
-<h2>Remarkable Chests</h2><p>There are 2 Furnishing Blueprints:</p><ul><li>Blueprint: "Chill Afternoon Tea Time"</li><li>Blueprint: Other</li></ul>
-<h2>Teyvat Vendors</h2><h3>Goth</h3><table><tr><th>Item</th><th>Cost</th></tr><tr><td>Blueprint: Adventurer Camp</td><td>50,000</td></tr></table>
-<h2>Events</h2><table><tr><th>Item</th><th>Event</th></tr><tr><td>Blueprint: "Cider Lakelight"</td><td>Alchemical Ascension</td></tr></table>
-<h2>Tubby - Realm Depot</h2><p>There are 2 blueprints available from the Realm Depot:</p><ul><li>Blueprint: Garb for Glorious Gourmet</li><li>Blueprint: Restaurant Rug: "Bathing in the Breeze"</li></ul>"""
-DEPOT = """<h2>Furnishing Blueprints</h2><table><tr><th>Item</th><th>Cost</th><th>Stock</th><th>TotalCost</th></tr>
-<tr><td>Blueprint: Garb for Glorious Gourmet</td><td>240<span>(180)</span></td><td>1</td><td>240(180)</td></tr>
-<tr><td>Blueprint: Restaurant Rug: "Bathing in the Breeze"</td><td>160</td><td>1</td><td>160</td></tr></table>
-<h2>Riches of the Realm</h2><table><tr><th>Item</th><th>Cost</th><th>Stock</th><th>TotalCost</th></tr><tr><td>Sub-Space Waypoint</td><td>100</td><td>10</td><td>1,000</td></tr></table>"""
-
-sets = g.parse_sets(g.read(SETS))
-assert sets[0]["name"] == "Garb for Glorious Gourmet"
-assert sets[0]["components"] == [{"name": '"Chill Afternoon Tea Time"', "qty": 2}, {"name": 'Restaurant Rug: "Bathing in the Breeze"', "qty": 4}], sets[0]["components"]
-assert sets[0]["characters"] == ["Furina", "Raiden Shogun", "Yun Jin"]
-places = g.parse_places(g.read(SETS)); assert places == {"glittering street": "outdoor", "garb for glorious gourmet": "indoor"}, places
-src, stated, seen = g.parse_sources(g.read(BP))
-assert src[g.norm("Tea Talk")]["special"] == [{"kind": "Adeptal Mirror", "detail": "Round 1"}]
-assert src[g.norm("Adventurer Camp")]["special"][0] == {"kind": "Vendor", "detail": "Goth: 50,000"}, src[g.norm("Adventurer Camp")]
-assert src[g.norm('"Chill Afternoon Tea Time"')]["chest"] and src[g.norm("Garb for Glorious Gourmet")]["depot"]
-assert stated == {"Adeptal Mirror": 2, "Remarkable Chests": 2, "Tubby - Realm Depot": 2}, stated
-assert seen["Adeptal Mirror"] == 2 and seen["Remarkable Chests"] == 2 and seen["Tubby - Realm Depot"] == 2, seen
-bp, items = g.parse_depot(g.read(DEPOT))
-assert bp[g.norm("Garb for Glorious Gourmet")] == {"list": 240, "discounted": 180, "stock": 1}, bp
-assert bp[g.norm('Restaurant Rug: "Bathing in the Breeze"')] == {"list": 160, "discounted": None, "stock": 1}
-assert items == {"sub space waypoint": {"list": 100, "discounted": None, "stock": 10}}, items
-assert g.norm("Maison Cardinalice\u2019s Cabinet") == g.norm("Maison Cardinalice's Cabinet")
-print("gen_furnishing_data parser: all checks passed")
+tables = {
+    "text": {"1": "Set", "2": "Chair", "3": "Amber", "4": "Sold in the Depot"},
+    "suites": [{"suiteID": 5, "suiteNameTextMapHash": 1}],
+    "events": [{"eventType": "HOME_AVATAR_REWARD_EVENT", "eventID": 2101, "furnitureSuitID": 5, "avatarID": 9},
+               {"eventType": "HOME_AVATAR_REWARD_EVENT", "eventID": 1, "furnitureSuitID": 5, "avatarID": 9}],
+    "materials": [{"id": 380001, "itemUse": [{"useOp": "ITEM_USE_UNLOCK_FURNITURE_FORMULA", "useParam": ["360001"]}]},
+                  {"id": 350005, "itemUse": [{"useOp": "ITEM_USE_UNLOCK_FURNITURE_SUITE", "useParam": ["5"]}]}],
+    "goods": [{"shopType": 1048, "itemId": 380001, "itemCount": 1, "beginTime": "2020", "endTime": "2035",
+               "costItems": [{"id": 204, "count": 120}, {}], "buyLimit": 1}],
+    "furniture": [{"id": 360001, "nameTextMapHash": 2, "sourceTextList": [4]}],
+    "make": [{"furnitureItemID": 360001}],
+    "avatars": [{"id": 9, "nameTextMapHash": 3}],
+}
+sets, furnishings, problems = g.build(tables, {5: [360001, 360001]}, "2026")
+assert not problems
+assert sets[0]["characters"] == [{"id": 9, "name": "Amber", "event": 2101}]  # test event 1 is left out
+assert sets[0]["components"] == [{"id": 360001, "qty": 2}]
+assert sets[0]["blueprint_item"] == 350005 and sets[0]["shop"] is None
+assert furnishings[0]["blueprint"]["price"] == 120 and furnishings[0]["craftable"]
+assert furnishings[0]["source"] == ["Sold in the Depot"]
+print("furnishing data generator: ok")

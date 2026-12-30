@@ -1,169 +1,173 @@
-/* Furnishing-set planner: which set gives the most gifts per Realm Currency spent.
+/* Furnishing-set planner: which sets give the most gifts per Realm Currency spent.
  *
- * Pure logic (no DOM, no Tauri) so it can be unit-tested with node: see scripts/test_home_planner.js.
+ * Pure logic (no DOM, no Tauri) so it can be tested with node: see scripts/test_home_planner.js.
  *
- * data   = furnishing_data.json (made by scripts/gen_furnishing_data.py)
- * state  = { learnedSets:Set<setKey>, learnedBlueprints:Set<furnishingKey>, owned:{itemId:count}, claimed:Set<"setKey|Character"> }
- * chars  = Set of English names of the characters the player has
- * opts   = { priceMode:'discounted'|'list', includeBlocked:boolean, budget:number|null }
+ * data  = furnishing_data.json (made by scripts/gen_furnishing_data.py)
+ * state = { characters:[avatarId], claimed:[eventId], learned_sets:[setId], learned_furnishings:[id], owned:{id:count} }
+ * opts  = { includeBlocked:boolean, budget:number|null }
  *
- * Cost model: Realm Currency is the scarce thing (materials are not time-limited), so the cost of a set is
- *   - the price of the set's own blueprint, unless the set is already learned, plus
- *   - the price of the blueprint of every component that is not known yet (once per component, not per piece), plus
- *   - for components that are bought as finished items (no blueprint), price x pieces still missing.
- * Components whose blueprint can't be bought with Realm Currency (Adeptal Mirror, Trust Rank, quests, events,
- * Battle Pass, vendors, chests) are "blockers": they are listed with how to get them and are not given a price.
+ * What has to be bought for a set:
+ *   - the set's blueprint, unless learned;
+ *   - for each furnishing with pieces missing: its blueprint (once, unless learned), or, for furnishings that
+ *     are bought as items, one purchase per missing piece.
+ * One set can be placed, its gifts claimed, and taken down before the next, so a purchase that several sets
+ * with gifts left need is split between them: that is the price used for the value (`cost`).  `cash` is what
+ * leaves the wallet if the set is done first.
+ * value = gifts left / cost.  Equal values: more gifts first, then fewer pieces to make.
  */
 (function (root) {
   'use strict';
 
-  function normName(s) {
-    return String(s || '')
-      .toLowerCase()
-      .replace(/[\u2018\u2019\u201B`]/g, "'")
-      .replace(/[\u201C\u201D]/g, '"')
-      .replace(/[^a-z0-9]+/g, ' ')
-      .trim();
+  const EPS = 1e-9;
+
+  function context(data, state, opts) {
+    const o = opts || {};
+    return {
+      byId: new Map((data.furnishings || []).map(f => [f.id, f])),
+      characters: new Set(state.characters || []),
+      claimed: new Set(state.claimed || []),
+      sets: new Set(state.learned_sets || []),
+      furnishings: new Set(state.learned_furnishings || []),
+      owned: { ...(state.owned || {}) },
+      includeBlocked: !!o.includeBlocked,
+    };
   }
 
-  function pick(price, mode) {
-    if (!price) return null;
-    const v = mode === 'list' ? price.list : (price.discounted ?? price.list);
-    return typeof v === 'number' ? v : null;
-  }
-
-  // How a furnishing (or a set blueprint) is obtained: one of buy / direct / special / chest / unknown.
-  function resolveObtain(entry, mode) {
-    if (!entry) return { kind: 'unknown', cost: null, how: [] };
-    const o = entry.obtain || {};
-    const depot = pick(o.depot, mode);
-    if (depot !== null) return { kind: 'buy', cost: depot, how: ['Realm Depot'] };
-    const direct = pick(o.direct, mode);
-    if (direct !== null) return { kind: 'direct', cost: direct, stock: o.direct.stock ?? null, how: ['Realm Depot (item)'] };
-    if (o.special && o.special.length) return { kind: 'special', cost: null, how: o.special.map(s => s.detail ? `${s.kind}: ${s.detail}` : s.kind) };
-    if (o.chest) return { kind: 'chest', cost: null, how: ['Remarkable Chest (random)'] };
-    return { kind: 'unknown', cost: null, how: [] };
-  }
-
-  function index(data) {
-    const byKey = new Map();
-    for (const f of data.furnishings || []) byKey.set(f.key, f);
-    return byKey;
-  }
-
-  function evaluateSet(set, ctx) {
-    const { byKey, learnedSets, learnedBp, owned, claimed, chars, mode } = ctx;
-    const setKey = normName(set.name);
-    const giftNames = (set.characters || []).filter(c => chars.has(c));
-    const open = giftNames.filter(c => !claimed.has(setKey + '|' + c));
+  // What one set needs, without regard to the other sets.
+  function needs(set, ctx) {
+    const units = [];     // purchases: { key, price }
+    const blockers = [];  // what Realm Currency can't buy: { name, how }
     const parts = [];
-    const blockers = [];
-    let cost = 0;
-    let piecesMissing = 0;
+    const notes = [];
+    let pieces = 0;
 
-    const setLearned = learnedSets.has(setKey);
-    const bpEntry = byKey.get(setKey);
-    const bpObtain = resolveObtain(bpEntry, mode);
+    const setLearned = ctx.sets.has(set.id);
     if (!setLearned) {
-      if (bpObtain.kind === 'buy') cost += bpObtain.cost;
-      else blockers.push({ what: set.name + ' (set blueprint)', kind: bpObtain.kind, how: bpObtain.how });
+      if (set.shop) units.push({ key: 'set:' + set.id, price: set.shop.price });
+      else blockers.push({ name: set.name, isSet: true, how: [] });
     }
-    parts.push({ name: set.name + ' (set blueprint)', key: setKey, qty: 1, owned: 0, known: setLearned, isSet: true, obtain: bpObtain, cost: setLearned ? 0 : bpObtain.cost });
 
     for (const c of set.components || []) {
-      const key = normName(c.name);
-      const entry = byKey.get(key);
-      const obtain = resolveObtain(entry, mode);
-      const have = entry && entry.item_id != null ? (owned[entry.item_id] || 0) : 0;
+      const f = ctx.byId.get(c.id) || { id: c.id };
+      const name = f.name || String(c.id);
+      const have = ctx.owned[c.id] || 0;
       const missing = Math.max(c.qty - have, 0);
-      piecesMissing += missing;
-      const known = learnedBp.has(key);
-      let partCost = 0;
-      if (obtain.kind === 'direct') {
-        // A finished item bought piece by piece (no blueprint). "known" means all pieces are already had.
-        if (!known) {
-          partCost = obtain.cost * missing;
-          if (obtain.stock != null && missing > obtain.stock) {
-            blockers.push({ what: c.name, kind: 'limit', how: [`Realm Depot sells at most ${obtain.stock}, ${missing} needed`] });
-          }
+      const part = { id: c.id, name, qty: c.qty, have, missing, via: 'have', price: 0, keys: [] };
+      parts.push(part);
+      if (!missing) continue;
+      pieces += missing;
+      if (f.craftable && ctx.furnishings.has(c.id)) {
+        part.via = 'learned';
+      } else if (f.craftable && f.blueprint) {
+        part.via = 'blueprint';
+        part.price = f.blueprint.price;
+        part.keys.push('bp:' + c.id);
+        units.push({ key: 'bp:' + c.id, price: f.blueprint.price });
+      } else if (f.direct) {
+        part.via = 'direct';
+        part.price = f.direct.price * missing;
+        // The k-th piece of an item is one purchase, whichever set it is for.
+        for (let k = have + 1; k <= c.qty; k++) {
+          const key = 'item:' + c.id + '#' + k;
+          part.keys.push(key);
+          units.push({ key, price: f.direct.price });
         }
-      } else if (!known) {
-        if (obtain.kind === 'buy') partCost = obtain.cost;
-        else blockers.push({ what: c.name, kind: obtain.kind, how: obtain.how });
+        if (f.direct.limit && missing > f.direct.limit) {
+          if (f.direct.daily) notes.push({ name, daily: f.direct.limit, missing });
+          else blockers.push({ name, limit: f.direct.limit, missing, how: f.source || [] });
+        }
+      } else {
+        part.via = 'blocked';
+        blockers.push({ name, how: f.source || [] });
       }
-      cost += partCost;
-      parts.push({ name: c.name, key, qty: c.qty, owned: have, missing, known, obtain, cost: partCost });
     }
-
-    const free = cost === 0 && blockers.length === 0;
-    return {
-      name: set.name, key: setKey, place: set.place || null,
-      gifts: open.length, giftNames: open, allGifts: giftNames, giftsTotal: giftNames.length,
-      cost, blockers, parts, piecesMissing, free,
-      ratio: open.length === 0 ? 0 : (cost === 0 ? Infinity : open.length / cost),
-      setLearned,
-    };
+    return { set, setLearned, units, blockers, parts, notes, pieces };
   }
 
-  function makeCtx(data, state, chars, opts) {
-    return {
-      byKey: index(data),
-      learnedSets: new Set(state.learnedSets || []),
-      learnedBp: new Set(state.learnedBlueprints || []),
-      owned: state.owned || {},
-      claimed: new Set(state.claimed || []),
-      chars: chars instanceof Set ? chars : new Set(chars || []),
-      mode: (opts && opts.priceMode) || 'discounted',
-    };
+  // The sets with a gift left, priced with what they share.
+  function evaluate(sets, ctx) {
+    const open = [];
+    for (const set of sets) {
+      const owned = (set.characters || []).filter(c => ctx.characters.has(c.id));
+      const left = owned.filter(c => !ctx.claimed.has(c.event));
+      if (!left.length) continue;
+      open.push({ ...needs(set, ctx), owners: owned, left });
+    }
+    const counted = r => ctx.includeBlocked || !r.blockers.length;
+    const users = new Map();
+    for (const r of open) {
+      if (!counted(r)) continue;
+      for (const u of r.units) {
+        if (!users.has(u.key)) users.set(u.key, []);
+        users.get(u.key).push(r);
+      }
+    }
+    return open.map(r => {
+      const sharedWith = new Set();
+      let cash = 0;
+      let cost = 0;
+      for (const u of r.units) {
+        const others = (users.get(u.key) || []).filter(x => x !== r);
+        others.forEach(x => sharedWith.add(x.set.name));
+        cash += u.price;
+        cost += u.price / (others.length + 1);
+      }
+      const gifts = r.left.length;
+      return {
+        id: r.set.id, name: r.set.name, set: r.set, setLearned: r.setLearned,
+        gifts, left: r.left, owners: r.owners,
+        cash, cost, value: cost > 0 ? gifts / cost : Infinity,
+        pieces: r.pieces, parts: r.parts, blockers: r.blockers, notes: r.notes,
+        sharedWith: [...sharedWith].sort(),
+      };
+    });
   }
 
   function byValue(a, b) {
-    if (a.ratio !== b.ratio) return b.ratio - a.ratio || 0;
-    if (a.gifts !== b.gifts) return b.gifts - a.gifts;
-    if (a.cost !== b.cost) return a.cost - b.cost;
-    return a.name.localeCompare(b.name);
+    const free = (b.cost < EPS) - (a.cost < EPS);
+    if (free) return free;
+    if (a.cost >= EPS && Math.abs(a.value - b.value) > EPS) return b.value - a.value;
+    return b.gifts - a.gifts || a.pieces - b.pieces || a.name.localeCompare(b.name);
   }
 
-  // Every set on its own, best value first. Sets without a gift to get are left out.
-  function rank(data, state, chars, opts) {
-    const ctx = makeCtx(data, state, chars, opts);
-    const all = (data.sets || []).map(s => evaluateSet(s, ctx)).filter(r => r.gifts > 0);
-    const ok = all.filter(r => r.blockers.length === 0).sort(byValue);
-    const blocked = all.filter(r => r.blockers.length > 0).sort(byValue);
-    return { ok, blocked };
+  // Every set with a gift left, best value first.
+  function rank(data, state, opts) {
+    const all = evaluate(data.sets || [], context(data, state, opts)).sort(byValue);
+    return {
+      ok: all.filter(r => !r.blockers.length),
+      blocked: all.filter(r => r.blockers.length),
+    };
   }
 
-  // A buying order: always take the best value next, and count what is learned on the way (blueprints
-  // shared between sets are paid once). Stops when nothing is affordable.
-  function plan(data, state, chars, opts) {
+  // A buying order: the best value next, counting what is learned and owned after each.
+  function plan(data, state, opts) {
     const o = opts || {};
-    const budget = typeof o.budget === 'number' && o.budget > 0 ? o.budget : null;
-    const learnedSets = new Set(state.learnedSets || []);
-    const learnedBp = new Set(state.learnedBlueprints || []);
-    const claimed = new Set(state.claimed || []);
-    const pool = (data.sets || []).slice();
+    const budget = typeof o.budget === 'number' && o.budget >= 0 ? o.budget : null;
+    const ctx = context(data, state, o);
+    let pool = (data.sets || []).slice();
     const steps = [];
     let spent = 0;
     let gifts = 0;
     for (;;) {
-      const ctx = makeCtx(data, { learnedSets, learnedBlueprints: learnedBp, owned: state.owned, claimed }, chars, o);
-      let cands = pool.map(s => evaluateSet(s, ctx)).filter(r => r.gifts > 0 && (o.includeBlocked || r.blockers.length === 0));
-      if (budget !== null) cands = cands.filter(r => spent + r.cost <= budget);
-      if (!cands.length) break;
-      cands.sort(byValue);
-      const best = cands[0];
-      steps.push({ ...best, spentBefore: spent, spentAfter: spent + best.cost });
-      spent += best.cost;
+      const best = evaluate(pool, ctx)
+        .filter(r => (ctx.includeBlocked || !r.blockers.length) && (budget === null || spent + r.cash <= budget))
+        .sort(byValue)[0];
+      if (!best) break;
+      spent += best.cash;
       gifts += best.gifts;
-      learnedSets.add(best.key);
-      for (const p of best.parts) if (!p.isSet) learnedBp.add(p.key);
-      for (const g of best.giftNames) claimed.add(best.key + '|' + g);
-      pool.splice(pool.findIndex(s => normName(s.name) === best.key), 1);
+      steps.push({ ...best, spentAfter: spent });
+      ctx.sets.add(best.id);
+      for (const p of best.parts) {
+        if (p.via === 'blocked') continue;
+        if (p.via === 'blueprint') ctx.furnishings.add(p.id);
+        ctx.owned[p.id] = Math.max(ctx.owned[p.id] || 0, p.qty);
+      }
+      pool = pool.filter(s => s.id !== best.id);
     }
     return { steps, spent, gifts, budget };
   }
 
-  const api = { normName, resolveObtain, evaluateSet, rank, plan };
+  const api = { rank, plan };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.HomePlanner = api;
 })(typeof window !== 'undefined' ? window : globalThis);
