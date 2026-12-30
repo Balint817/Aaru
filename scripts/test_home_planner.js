@@ -69,6 +69,13 @@ assert.ok(byName(P.rank(data, state(), { includeBlocked: true }), 'Set 1').cost 
 assert.strictEqual(P.plan(data, state(), { budget: 299 }).steps.length, 0);
 assert.strictEqual(P.plan(data, state(), { budget: 300 }).steps.length, 1);
 
+// Planner characters that are not there yet count only when asked for.
+data = { furnishings: [bp(10)], sets: [set(1, [1, 2], [[10, 1]])] };
+const soon = state({ characters: [], planned: [2] });
+assert.strictEqual(P.rank(data, soon).ok.length, 0);
+assert.strictEqual(P.rank(data, soon, { includePlanned: true }).ok[0].gifts, 1);
+assert.strictEqual(P.plan(data, soon, { includePlanned: true }).gifts, 1);
+
 // The shipped data: sizes, and that gift sets have pieces and prices.
 const real = require('../src/data/furnishing_data.json');
 const gifts = real.sets.filter(s => s.characters.length);

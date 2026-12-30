@@ -5721,7 +5721,7 @@ function openCloseConfirmModal() {
 let homeStatic = null;
 let homeState = null;
 const homeOpen = new Set();
-const homeOpts = Object.assign({ includeBlocked: false, budget: '' }, (() => {
+const homeOpts = Object.assign({ includeBlocked: false, includePlanned: false, budget: '' }, (() => {
   try { return JSON.parse(localStorage.getItem('aaru.home.opts') || '{}'); } catch (_) { return {}; }
 })());
 
@@ -5766,15 +5766,34 @@ function homePot(pot, now) {
   return { amount, next: amount < pot.max ? next : null, full };
 }
 
-function homePotHtml(label, pot, now, fullText) {
+function homeImg(icon, cls) {
+  return icon ? `<img class="${cls}" src="${iconUrl(icon)}" loading="lazy" alt="" onerror="this.style.visibility='hidden'">` : `<span class="${cls}"></span>`;
+}
+
+function homeFurnishing(id) {
+  return ((homeStatic && homeStatic.furnishings) || []).find(f => f.id === id) || {};
+}
+
+function homeCheck(on, onclick, label) {
+  const tick = on ? '<svg class="ico ico-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>' : '';
+  return `<div class="home-check" role="checkbox" aria-checked="${on}" tabindex="0" onclick="${onclick}" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();this.click();}"><span class="chk ${on ? 'on' : ''}">${tick}</span><span>${label}</span></div>`;
+}
+
+function homeStat(icon, label, value, fill, note) {
+  const bar = fill === null ? '' : `<div class="progress"><div style="width:${Math.min(100, Math.round(fill * 100))}%"></div></div>`;
+  return `<div class="home-stat">
+    <div class="home-stat-head">${homeImg(icon, 'home-stat-ico')}<span>${label}</span></div>
+    <strong>${value}</strong>${bar}${note ? `<div class="sub">${note}</div>` : ''}</div>`;
+}
+
+function homePotHtml(label, icon, pot, now, fullText) {
   const live = homePot(pot, now);
   const stale = !pot.rate && live.next !== null && now >= live.next;
   let note = '';
   if (live.amount >= pot.max) note = fullText;
   else if (stale) note = 'Выросло с тех пор, но скорость неизвестна. Выберите её ниже.';
   else if (live.full) note = `+${pot.rate} через <span>${homeLeft(live.next - now)}</span> · <span>полная через</span> <span>${homeLeft(live.full - now)}</span>`;
-  return `<div class="list-row"><span style="flex:1;">${label}</span><strong>${homeCoins(live.amount)} / ${homeCoins(pot.max)}</strong></div>
-    <div class="sub" style="margin-bottom:8px;">${note}</div>`;
+  return homeStat(icon, label, `${homeCoins(live.amount)} / ${homeCoins(pot.max)}`, pot.max ? live.amount / pot.max : 0, note);
 }
 
 // The part of the page that counts down: the currency and the crafting queue.
@@ -5782,35 +5801,42 @@ function homeLiveHtml(state, now) {
   const coins = state.coins ? state.coins.count : null;
   const jar = state.jar;
   const rates = [4, 8, 12, 16, 20, 22, 24, 26, 28, 30];
-  const money = [
-    `<div class="list-row" style="margin-bottom:8px;"><span style="flex:1;">На руках</span><strong>${coins === null ? 'ещё не прочитано' : homeCoins(coins)}</strong></div>`,
-    jar ? homePotHtml('В сокровищнице, не забрано', jar, now, 'Сокровищница полна, пора забрать монеты.')
-      : '<div class="sub">Сокровищница читается при входе в игру или из HoYoLAB.</div>',
-    jar && coins !== null ? `<div class="list-row" style="margin-bottom:8px;"><span style="flex:1;">Всего</span><strong>${homeCoins(coins + homePot(jar, now).amount)}</strong></div>` : '',
-    state.bounty ? homePotHtml('Награда обители (опыт дружбы)', state.bounty, now, 'Награда обители заполнена.') : '',
-    `<label style="display:flex;gap:6px;align-items:center;">Монет в час
-      <select onchange="homeSetRate(this.value)">
-        <option value="">${!state.rate_setting && jar && jar.rate ? `авто: ${jar.rate}` : 'авто'}</option>
-        ${rates.map(r => `<option value="${r}" ${state.rate_setting === r ? 'selected' : ''}>${r}</option>`).join('')}
-      </select></label>`,
+  const coinIcon = 'UI_ItemIcon_204';
+  const stats = [
+    homeStat(coinIcon, 'На руках', coins === null ? '—' : homeCoins(coins), null, coins === null ? 'ещё не прочитано' : ''),
+    jar ? homePotHtml('В сокровищнице, не забрано', coinIcon, jar, now, 'Сокровищница полна, пора забрать монеты.')
+      : homeStat(coinIcon, 'В сокровищнице, не забрано', '—', null, 'Сокровищница читается при входе в игру или из HoYoLAB.'),
+    jar && coins !== null ? homeStat(coinIcon, 'Всего', homeCoins(coins + homePot(jar, now).amount), null, '') : '',
+    state.bounty ? homePotHtml('Награда обители (опыт дружбы)', 'UI_ItemIcon_105', state.bounty, now, 'Награда обители заполнена.') : '',
   ].join('');
-  const queue = (state.crafts || []).map(c => `
-    <div class="list-row" style="gap:8px;">
-      <span style="flex:1;min-width:0;">${esc(c.name)}</span>
-      <strong>${c.ready_at <= now ? 'Готово' : `осталось <span>${homeLeft(c.ready_at - now)}</span>`}</strong>
-      <button class="btn btn-sm" onclick="homeForgetCraft(${c.make_id}, ${c.started})">Убрать</button>
-    </div>`).join('');
+  const queue = (state.crafts || []).map(c => {
+    const done = c.ready_at <= now;
+    const fill = done ? 1 : Math.max(0, (now - c.started) / (c.ready_at - c.started));
+    return `
+    <div class="home-craft">
+      ${homeImg(homeFurnishing(c.furnishing).icon, 'home-item')}
+      <div class="home-main">
+        <div class="home-craft-line"><span>${esc(c.name)}</span>
+          <strong class="${done ? 'home-done' : ''}">${done ? 'Готово' : `осталось <span>${homeLeft(c.ready_at - now)}</span>`}</strong></div>
+        <div class="progress"><div style="width:${Math.round(fill * 100)}%"></div></div>
+      </div>
+      <button class="btn btn-ghost btn-sm btn-icon" title="Убрать" onclick="homeForgetCraft(${c.make_id}, ${c.started})">✕</button>
+    </div>`;
+  }).join('');
   return `
-    <div class="card" style="margin-bottom:12px;">
-      <div class="kicker">Монеты Чайника</div>
-      ${money}
+    <div class="card home-block">
+      <div class="kicker"><span>Монеты Чайника</span>
+        <label class="home-rate">Монет в час
+          <select onchange="homeSetRate(this.value)">
+            <option value="">${!state.rate_setting && jar && jar.rate ? `авто: ${jar.rate}` : 'авто'}</option>
+            ${rates.map(r => `<option value="${r}" ${state.rate_setting === r ? 'selected' : ''}>${r}</option>`).join('')}
+          </select></label></div>
+      <div class="home-stats">${stats}</div>
     </div>
-    <div class="card" style="margin-bottom:12px;">
+    <div class="card home-block">
       <div class="kicker">Очередь создания</div>
       ${queue || '<div class="sub">Пусто. Очередь читается при входе в игру при запущенном захвате.</div>'}
-      <label style="display:flex;gap:6px;align-items:center;margin-top:8px;">
-        <input type="checkbox" ${state.trust_ten ? 'checked' : ''} onchange="homeSetTrustTen(this.checked)">
-        Ранг доверия 10 (создание на 4 часа быстрее)</label>
+      ${homeCheck(!!state.trust_ten, `homeSetTrustTen(${!state.trust_ten})`, 'Ранг доверия 10 (создание на 4 часа быстрее)')}
       <div class="sub">Ускорения от друзей могут не учитываться.</div>
     </div>`;
 }
@@ -5836,42 +5862,77 @@ async function homeForgetCraft(makeId, started) {
 
 setInterval(renderHomeLive, 30000);
 
+// Everyone who likes a set, those with a gift to give first and those not there yet last.
+function homePeople(r) {
+  const state = homeState || {};
+  const owned = new Set(state.characters || []);
+  const planned = new Set(state.planned || []);
+  const claimed = new Set(state.claimed || []);
+  const counted = new Set(r.owners.map(c => c.id));
+  return r.set.characters.map(c => {
+    const avatar = ((homeStatic && homeStatic.avatars) || {})[c.id] || {};
+    let kind = 'missing';
+    let tag = planned.has(c.id) ? 'в планах' : 'нет';
+    if (claimed.has(c.event)) [kind, tag] = ['claimed', 'подарено'];
+    else if (owned.has(c.id)) [kind, tag] = ['waiting', 'ждёт'];
+    else if (counted.has(c.id)) [kind, tag] = ['planned', 'в планах'];
+    return { ...c, ...avatar, kind, tag };
+  }).sort((a, b) => homePeopleOrder.indexOf(a.kind) - homePeopleOrder.indexOf(b.kind));
+}
+
+const homePeopleOrder = ['waiting', 'planned', 'claimed', 'missing'];
+
+function homeFace(c) {
+  return `<div class="ava r${c.rarity || 4}">${c.icon ? homeImg(c.icon, '') : esc(c.name.slice(0, 2))}</div>`;
+}
+
+function homePartRow(icon, name, detail, done) {
+  return `
+    <div class="home-part${done ? ' have' : ''}">
+      ${homeImg(icon, 'home-item')}
+      <div class="home-main"><div>${name}</div><div class="sub">${detail}</div></div>
+    </div>`;
+}
+
 function homeRowHtml(r, place, list) {
   const key = `${list}:${r.id}`;
   const open = homeOpen.has(key) ? 'open' : '';
   const value = r.cost > 0 ? `${(r.value * 1000).toFixed(2)} подарка / 1000` : '';
-  const price = r.cost > 0 ? `${homeCoins(r.cost)} монет` : 'Бесплатно';
+  const price = r.cost > 0 ? `${homeImg('UI_ItemIcon_204', 'home-coin')}${homeCoins(r.cost)}` : 'Бесплатно';
   const cash = Math.round(r.cash) !== Math.round(r.cost) ? `<div class="sub">сразу заплатить: ${homeCoins(r.cash)}</div>` : '';
   const blockers = r.blockers.length
-    ? `<div class="sub" style="color:var(--gold);margin-top:2px;">Нужно особым путём: ${r.blockers.map(homeBlockerText).join(' · ')}</div>`
+    ? `<div class="sub home-blockers">Нужно особым путём: ${r.blockers.map(homeBlockerText).join(' · ')}</div>`
     : '';
   const notes = r.notes.map(n => `<div class="sub">${esc(n.name)}: в день продают не больше ${n.daily}, не хватает ${n.missing}</div>`).join('');
   const shared = r.sharedWith.length
-    ? `<div class="sub" style="margin-top:6px;">Общие покупки с наборами: ${r.sharedWith.map(esc).join(', ')}</div>`
+    ? `<div class="sub" style="margin-top:8px;">Общие покупки с наборами: ${r.sharedWith.map(esc).join(', ')}</div>`
     : '';
-  const who = r.left.map(c => `<span class="pill" style="margin:2px 4px 2px 0;">${esc(c.name)}</span>`).join('');
-  const setLine = `
-    <div class="list-row" style="padding:5px 10px;gap:8px;">
-      <span style="flex:1;min-width:0;">Чертёж набора</span>
-      <span class="sub">${r.setLearned ? 'чертёж изучен' : r.set.shop ? `купить чертёж: ${homeCoins(r.set.shop.price)}` : 'за монеты не купить'}</span>
-    </div>`;
-  const parts = r.parts.map(p => `
-    <div class="list-row" style="padding:5px 10px;gap:8px;">
-      <span style="flex:1;min-width:0;">${esc(p.name)} ×${p.qty}</span>
-      <span class="sub">есть ${p.have}/${p.qty} · ${homePartText(p)}</span>
+  const people = homePeople(r);
+  const faces = people.filter(c => c.kind === 'waiting' || c.kind === 'planned')
+    .map(c => `<span class="home-face ${c.kind}" title="${esc(c.name)}">${homeFace(c)}</span>`).join('');
+  const who = people.map(c => `
+    <div class="home-person ${c.kind}" title="${esc(c.name)}">
+      ${homeFace(c)}<div class="home-name">${esc(c.name)}</div><div class="home-tag">${c.tag}</div>
     </div>`).join('');
+  const setLine = homePartRow(r.set.icon, 'Чертёж набора',
+    r.setLearned ? 'чертёж изучен' : r.set.shop ? `купить чертёж: ${homeCoins(r.set.shop.price)}` : 'за монеты не купить',
+    r.setLearned);
+  const parts = r.parts.map(p => homePartRow(homeFurnishing(p.id).icon, `${esc(p.name)} ×${p.qty}`,
+    `есть ${p.have}/${p.qty} · ${homePartText(p)}`, p.via === 'have')).join('');
   return `
-    <details class="card" style="margin-bottom:8px;padding:10px 14px;" ${open} ontoggle="this.open ? homeOpen.add('${key}') : homeOpen.delete('${key}')">
-      <summary style="cursor:pointer;display:flex;gap:12px;align-items:center;">
-        <strong style="min-width:26px;">${place}</strong>
-        <div style="flex:1;min-width:0;"><strong>${esc(r.name)}</strong>
-          <div class="sub">подарков: ${r.gifts} · не хватает предметов: ${r.pieces}</div>${blockers}</div>
-        <div style="text-align:right;"><strong>${price}</strong><div class="sub">${value}</div>${cash}</div>
+    <details class="card home-set" ${open} ontoggle="this.open ? homeOpen.add('${key}') : homeOpen.delete('${key}')">
+      <summary>
+        <span class="home-place">${place}</span>
+        ${homeImg(r.set.icon, 'home-pic')}
+        <div class="home-main"><strong>${esc(r.name)}</strong>
+          <div class="sub">подарков: ${r.gifts} · не хватает предметов: ${r.pieces}</div>
+          <div class="home-faces">${faces}</div>${blockers}</div>
+        <div class="home-price"><strong>${price}</strong><div class="sub">${value}</div>${cash}</div>
       </summary>
-      <div class="kicker" style="margin-top:10px;">Кто ещё не дарил</div>
-      <div>${who}</div>
-      <div class="kicker" style="margin-top:10px;">Что нужно</div>
-      ${setLine}${parts}${notes}${shared}
+      <div class="kicker home-head">Персонажи</div>
+      <div class="home-people">${who}</div>
+      <div class="kicker home-head">Что нужно</div>
+      <div class="home-parts">${setLine}${parts}</div>${notes}${shared}
     </details>`;
 }
 
@@ -5885,7 +5946,7 @@ function renderHome() {
   }
   const state = homeState || {};
   const budget = String(homeOpts.budget).trim() !== '' && Number(homeOpts.budget) >= 0 ? Number(homeOpts.budget) : null;
-  const opts = { includeBlocked: !!homeOpts.includeBlocked, budget };
+  const opts = { includeBlocked: !!homeOpts.includeBlocked, includePlanned: !!homeOpts.includePlanned, budget };
   const rk = HomePlanner.rank(homeStatic, state, opts);
   const pl = HomePlanner.plan(homeStatic, state, opts);
 
@@ -5912,13 +5973,12 @@ function renderHome() {
       <div class="sub">Какие наборы мебели дают больше всего подарков за монеты Чайника.</div></div>
     </div>
     <div id="home-live">${homeLiveHtml(state, Math.floor(Date.now() / 1000))}</div>
-    <div class="card" style="margin-bottom:12px;">
-      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
-        <label>Бюджет (монеты Чайника)
+    <div class="card home-block">
+      <div class="home-options">
+        <label class="home-rate">Бюджет (монеты Чайника)
           <input type="number" min="0" style="width:110px;" value="${esc(homeOpts.budget)}" onchange="homeSetOpt('budget', this.value)"></label>
-        <label style="display:flex;gap:6px;align-items:center;">
-          <input type="checkbox" ${homeOpts.includeBlocked ? 'checked' : ''} onchange="homeSetOpt('includeBlocked', this.checked)">
-          Включать наборы с особыми чертежами</label>
+        ${homeCheck(opts.includeBlocked, `homeSetOpt('includeBlocked', ${!opts.includeBlocked})`, 'Включать наборы с особыми чертежами')}
+        ${homeCheck(opts.includePlanned, `homeSetOpt('includePlanned', ${!opts.includePlanned})`, 'Считать персонажей из планировщика, которых ещё нет')}
       </div>
       <div class="sub" style="margin-top:8px;">Цена набора делит общие покупки между наборами: поставьте один, заберите подарки, уберите и поставьте следующий.</div>
       ${warning}

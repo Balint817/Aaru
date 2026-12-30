@@ -71,7 +71,12 @@ fn compress_icon_to_webp(raw: &[u8]) -> Option<Vec<u8>> {
 }
 
 async fn download(client: &reqwest::Client, name: &str) -> Result<Vec<u8>> {
-    let from_yatta = if name.starts_with("UI_RelicIcon_") {
+    // The teapot's furnishings and sets are kept in folders of their own.
+    let from_yatta = if name.starts_with("UI_Homeworld_") {
+        format!("https://gi.yatta.moe/assets/UI/furniture/{name}.png")
+    } else if name.starts_with("UI_Home_Suite_") {
+        format!("https://gi.yatta.moe/assets/UI/furnitureSuite/{name}.png")
+    } else if name.starts_with("UI_RelicIcon_") {
         format!("https://gi.yatta.moe/assets/UI/reliquary/{name}.png")
     } else {
         format!("https://gi.yatta.moe/assets/UI/{name}.png")

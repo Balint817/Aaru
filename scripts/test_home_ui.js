@@ -4,6 +4,7 @@ const block = app.slice(app.indexOf('// ==================== TEAPOT'), app.index
 global.HomePlanner = require('../ui/home_planner.js');
 const out = {}; global.document = { getElementById: id => (out[id] = out[id] || { innerHTML: '' }) };
 global.localStorage = { getItem: () => null, setItem() {} };
+global.iconUrl = name => (name ? `icon:${name}` : '');
 global.grouped = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 global.esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 globalThis.setInterval = () => 0;  // the countdown timer would keep node running

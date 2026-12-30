@@ -115,6 +115,8 @@ def build(tables, suite_units, now):
             "characters": sorted(likes.get(sid, []), key=lambda c: c["event"]),
             "components": [{"id": k, "qty": v} for k, v in sorted(counts.items())],
         })
+        if suite.get("itemIcon"):
+            sets[-1]["icon"] = suite["itemIcon"]
 
     furnishings = []
     # Every furnishing is listed, so that the program can recognise any of them in the game's traffic.
@@ -124,6 +126,8 @@ def build(tables, suite_units, now):
             entry["blueprint_item"] = blueprint_of[fid]
         if fid in craftable or fid in needed:
             entry["name"] = name_of(row) or str(fid)
+            if row.get("itemIcon") or row.get("icon"):
+                entry["icon"] = row.get("itemIcon") or row.get("icon")
         if fid in needed:
             blueprint = shop(blueprint_of.get(fid))
             if blueprint:

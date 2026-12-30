@@ -3,8 +3,8 @@
  * Pure logic (no DOM, no Tauri) so it can be tested with node: see scripts/test_home_planner.js.
  *
  * data  = furnishing_data.json (made by scripts/gen_furnishing_data.py)
- * state = { characters:[avatarId], claimed:[eventId], learned_sets:[setId], learned_furnishings:[id], owned:{id:count} }
- * opts  = { includeBlocked:boolean, budget:number|null }
+ * state = { characters:[avatarId], planned:[avatarId], claimed:[eventId], learned_sets:[setId], learned_furnishings:[id], owned:{id:count} }
+ * opts  = { includeBlocked:boolean, includePlanned:boolean, budget:number|null }
  *
  * What has to be bought for a set:
  *   - the set's blueprint, unless learned;
@@ -24,7 +24,8 @@
     const o = opts || {};
     return {
       byId: new Map((data.furnishings || []).map(f => [f.id, f])),
-      characters: new Set(state.characters || []),
+      // Characters in the character planner may be counted as if they were already there.
+      characters: new Set([...(state.characters || []), ...((o.includePlanned && state.planned) || [])]),
       claimed: new Set(state.claimed || []),
       sets: new Set(state.learned_sets || []),
       furnishings: new Set(state.learned_furnishings || []),

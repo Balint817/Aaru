@@ -817,7 +817,13 @@
  "Опыт дружбы почти достиг предела или достиг его": "Companion EXP is near or at its cap",
  "Награда обители": "Realm Bounty",
  "Награда обители заполнена": "Realm Bounty is full",
- "Награда обители почти заполнена": "Realm Bounty almost full"
+ "Награда обители почти заполнена": "Realm Bounty almost full",
+ "Персонажи": "Characters",
+ "ждёт": "waiting",
+ "подарено": "gifted",
+ "в планах": "planned",
+ "нет": "not owned",
+ "Считать персонажей из планировщика, которых ещё нет": "Count planner characters I don't have yet"
 };
 
   const CYR = /[А-Яа-яЁё]/;

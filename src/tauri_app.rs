@@ -3742,7 +3742,25 @@ fn debug_mark(backend: tauri::State<'_, Arc<Backend>>, label: String) {
 
 #[tauri::command]
 fn get_home_static() -> serde_json::Value {
-    crate::home::static_data().clone()
+    let mut data = crate::home::static_data().clone();
+    // The pictures of the characters who give gifts.
+    let upgrades = upgrade_store::data();
+    let live = live_data::current();
+    let mut avatars = serde_json::Map::new();
+    let sets = data["sets"].as_array().into_iter().flatten();
+    for character in sets.flat_map(|set| set["characters"].as_array().into_iter().flatten()) {
+        let Some(id) = character["id"].as_u64().and_then(|id| u32::try_from(id).ok()) else {
+            continue;
+        };
+        if let Some(subject) = character_subject(upgrades, &live, id) {
+            avatars.insert(
+                id.to_string(),
+                serde_json::json!({ "icon": subject.icon, "rarity": subject.rarity }),
+            );
+        }
+    }
+    data["avatars"] = avatars.into();
+    data
 }
 
 /// The account the program is showing.
@@ -3781,6 +3799,16 @@ fn teapot_state(backend: &Backend, uid: Option<u32>) -> crate::home::HomeState {
     home.trust_ten = chosen_trust.unwrap_or_else(|| home.jar.is_some_and(|jar| jar.max >= 2400));
     home.rate_setting = chosen_rate;
     home.crafts = crate::home::crafts(&state.roster.home, home.trust_ten);
+    if let Ok(planner) = backend.planner.lock() {
+        home.planned = planner
+            .goals
+            .iter()
+            .filter_map(|goal| match goal {
+                Goal::Character { id, .. } => Some(*id),
+                Goal::Weapon { .. } => None,
+            })
+            .collect();
+    }
     home
 }
 

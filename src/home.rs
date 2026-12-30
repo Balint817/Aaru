@@ -47,6 +47,8 @@ pub struct HomeState {
     pub owned: BTreeMap<u32, u32>,
     /// Ids of the characters of the account.
     pub characters: BTreeSet<u32>,
+    /// Ids of the characters in the character planner.
+    pub planned: BTreeSet<u32>,
     pub learned_furnishings: BTreeSet<u32>,
     pub learned_sets: BTreeSet<u32>,
     /// Ids of the gift events claimed.
@@ -67,6 +69,7 @@ const TRUST_TEN_REDUCTION: u32 = 4 * 3600;
 #[derive(Clone, Debug, Serialize)]
 pub struct CraftView {
     pub make_id: u32,
+    pub furnishing: u32,
     pub name: String,
     pub started: i64,
     pub ready_at: i64,
@@ -88,6 +91,7 @@ pub fn crafts(known: &HomeKnown, trust_ten: bool) -> Vec<CraftView> {
                 .map_or_else(|| furnishing.to_string(), str::to_owned);
             Some(CraftView {
                 make_id: craft.make_id,
+                furnishing,
                 name,
                 started: craft.started,
                 ready_at: craft.started
@@ -196,6 +200,7 @@ pub fn snapshot(roster: &Roster) -> HomeState {
             .filter(|c| c.avatar_type == 1)
             .map(|c| c.avatar_id)
             .collect(),
+        planned: BTreeSet::new(),
         learned_furnishings: home.learned_furnishings.clone(),
         learned_sets: home.learned_sets.clone(),
         claimed: home.claimed.clone(),
