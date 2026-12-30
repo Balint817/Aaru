@@ -79,6 +79,8 @@ pub struct CraftView {
     pub name: String,
     pub started: i64,
     pub ready_at: i64,
+    /// Sped up by a friend.
+    pub boosted: bool,
 }
 
 /// The tracked crafting queue, the one that is ready first at the top.
@@ -101,7 +103,13 @@ pub fn crafts(known: &HomeKnown, trust_ten: bool) -> Vec<CraftView> {
                 name,
                 started: craft.started,
                 ready_at: craft.started
-                    + i64::from(craft.seconds.unwrap_or_else(|| seconds.saturating_sub(reduction))),
+                    + i64::from(
+                        craft
+                            .seconds
+                            .unwrap_or_else(|| seconds.saturating_sub(reduction))
+                            .saturating_sub(craft.speedup),
+                    ),
+                boosted: craft.speedup > 0,
             })
         })
         .collect();

@@ -31,13 +31,15 @@ times are `makes` in `src/data/furnishing_data.json`.
 
 | What | When it comes | Make-up | Seen as |
 |---|---|---|---|
-| Crafting queue | login and entering the realm | `1: {13: [{4: crafter, 5: seconds, 11: start, 12: recipe id}]}` | 21392 |
+| Crafting queue | entering the realm (not a login elsewhere) | `1: {13: [{2: speedup seconds, 4: crafter, 5: seconds, 11: start, 12: recipe id, 15: place}]}` | 21392 |
+| Queue after a start | answer to the request | the same queue in field `10` | 2877 |
+| Queue after a cancel | answer to the request | `1: recipe id, 3: the same queue` | 24121 |
 | Jar and bounty | login, opening Trust Rank, after claiming | `1: bounty, 11: jar`, each `{2: next step, 7: capacity, 11: amount}` | 21500 |
 
 `5` already includes the Trust Rank reduction (a 12 h sword was 28800). `next step` is all ones when full. Both grow
 once an hour by 4-30 currency and 2-5 companion EXP, by adeptal energy, which is not read: the currency rate is taken
-from the setting, from how the jar grew between two readings, or from HoYoLAB's time to full. A friend's speedup has
-not been captured; it is reflected only if the game changes `5` or `11`.
+from the setting, from how the jar grew between two readings, or from HoYoLAB's time to full. A friend's help is
+field `2` of an entry (14400); `5` stays as it was. Any answer with a non-empty queue in it is read as the queue.
 
 ## Limits
 

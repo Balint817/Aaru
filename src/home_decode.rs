@@ -22,6 +22,8 @@ const CMD_CRAFT_TAKE: u16 = 29585;
 const CMD_CRAFT_VIAL: u16 = 4726;
 /// The server's crafting queue.  An empty one has nothing to be recognised by.
 const CMD_CRAFT_QUEUE: u16 = 21392;
+/// The answer to a cancel: `1: recipe, 3: what is left`, which may be nothing.
+const CMD_CRAFT_CANCELLED: u16 = 24121;
 /// The Realm Currency an hour brings, by adeptal energy.
 pub const RATES: [u32; 10] = [4, 8, 12, 16, 20, 22, 24, 26, 28, 30];
 
@@ -93,6 +95,9 @@ pub struct Craft {
     /// How long it takes, when the game said so.
     #[serde(default)]
     pub seconds: Option<u32>,
+    /// Seconds a friend's help took off, on top of `seconds`.
+    #[serde(default)]
+    pub speedup: u32,
 }
 
 /// What is known of one account's teapot.  Kept in its profile.
@@ -362,7 +367,19 @@ pub fn parse(command_id: u16, message: &[u8], catalog: &Catalog) -> Option<Event
         return Some(event);
     }
     if command_id == CMD_CRAFT_QUEUE {
-        return queue(&body, catalog).map(Event::Queue);
+        return queue(&body, 1, catalog).map(Event::Queue);
+    }
+    if command_id == CMD_CRAFT_CANCELLED
+        && let Some(left) = queue(&body, 3, catalog)
+    {
+        return Some(Event::Queue(left));
+    }
+    // Other answers about crafting (to a start, for one) carry the whole queue too, and a
+    // queue with something in it is known by its make-up.
+    if let Some(found) = body.iter().find_map(|(field, _)| {
+        queue(&body, *field, catalog).filter(|list| !list.is_empty())
+    }) {
+        return Some(Event::Queue(found));
     }
     if let Some(found) = pots(&body, at) {
         return Some(Event::Pots(found));
@@ -471,9 +488,10 @@ fn craft(command_id: u16, body: &Fields, at: i64, catalog: &Catalog) -> Option<E
     }
 }
 
-/// `1: {13: [{4: crafter, 5: seconds, 11: start, 12: recipe}]}`; field 1 is empty with nothing queued.
-fn queue(body: &Fields, catalog: &Catalog) -> Option<Vec<Craft>> {
-    let slot = part(body, 1)?;
+/// The queue in the given field: `{13: [{2: seconds a friend took off, 4: crafter, 5: seconds,
+/// 11: start, 12: recipe, 15: place in the queue}]}`, empty with nothing queued.
+fn queue(body: &Fields, field: u64, catalog: &Catalog) -> Option<Vec<Craft>> {
+    let slot = part(body, field)?;
     slot.iter()
         .map(|(field, value)| {
             let (13, Value::Bytes(bytes)) = (field, value) else {
@@ -486,6 +504,7 @@ fn queue(body: &Fields, catalog: &Catalog) -> Option<Vec<Craft>> {
                 furnishing: catalog.make(make_id)?.0,
                 started: i64::try_from(fixed(&entry, 11)?).ok()?,
                 seconds: Some(small(number(&entry, 5)?)?),
+                speedup: fixed(&entry, 2).and_then(small).unwrap_or(0),
             })
         })
         .collect()
@@ -631,6 +650,7 @@ impl HomeKnown {
                     furnishing,
                     started: *at,
                     seconds: None,
+                    speedup: 0,
                 });
                 // The same message again is not another craft.
                 if let Some(craft) = craft.filter(|craft| !self.crafts.contains(craft)) {
@@ -835,5 +855,28 @@ mod tests {
         let event = parse(CMD_CRAFT_QUEUE, &empty, &catalog()).unwrap();
         assert!(known.apply(&event, &catalog(), |_| None));
         assert!(known.crafts.is_empty());
+    }
+
+    #[test]
+    fn the_answers_to_a_start_and_a_cancel_tell_the_queue() {
+        let entry = [
+            fixed_field(2, 14_400),
+            number_field(5, 28800),
+            fixed_field(11, 1_798_670_535),
+            number_field(12, 1332),
+        ]
+        .concat();
+        let slot = [bytes_field(13, &entry), bytes_field(13, &entry)].concat();
+        let queued = |command, body: Vec<u8>| match parse(command, &with_header(body), &catalog()) {
+            Some(Event::Queue(queue)) => queue,
+            other => panic!("{other:?}"),
+        };
+        let started = queued(2877, bytes_field(10, &slot));
+        assert_eq!(started.len(), 2);
+        assert_eq!(started[0].speedup, 14_400);
+        let cancelled = [number_field(1, 1332), bytes_field(3, &slot)].concat();
+        assert_eq!(queued(CMD_CRAFT_CANCELLED, cancelled).len(), 2);
+        let last = [number_field(1, 1332), bytes_field(3, &[])].concat();
+        assert!(queued(CMD_CRAFT_CANCELLED, last).is_empty());
     }
 }

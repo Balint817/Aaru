@@ -5819,7 +5819,7 @@ function homeLiveHtml(state, now) {
     <div class="home-craft">
       ${homeImg(homeFurnishing(c.furnishing).icon, 'home-item')}
       <div class="home-main">
-        <div class="home-craft-line"><span>${esc(c.name)}</span>
+        <div class="home-craft-line"><span>${esc(c.name)}${c.boosted ? ' <span class="sub">друг ускорил на 4 ч</span>' : ''}</span>
           <strong class="${done ? 'home-done' : ''}">${done ? 'Готово' : `осталось <span>${homeLeft(c.ready_at - now)}</span>`}</strong></div>
         <div class="progress"><div style="width:${Math.round(fill * 100)}%"></div></div>
       </div>
@@ -5838,9 +5838,9 @@ function homeLiveHtml(state, now) {
     </div>
     <div class="card home-block">
       <div class="kicker">Очередь создания</div>
-      ${queue || '<div class="sub">Пусто. Очередь читается при входе в игру при запущенном захвате.</div>'}
+      ${queue || '<div class="sub">Пусто. Очередь читается при входе в Чайник при запущенном захвате.</div>'}
       ${homeCheck(!!state.trust_ten, `homeSetTrustTen(${!state.trust_ten})`, 'Ранг доверия 10 (создание на 4 часа быстрее)')}
-      <div class="sub">Ускорения от друзей могут не учитываться.</div>
+      <div class="sub">Ускорение от друга появится после входа в Чайник при запущенном захвате.</div>
     </div>`;
 }
 

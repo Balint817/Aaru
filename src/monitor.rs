@@ -659,10 +659,14 @@ impl Monitor {
 
     /// Takes a craft off the queue by hand (it was taken while the program was not watching).
     fn forget_craft(&mut self, make_id: u32, started: i64) {
-        self.player_data
-            .home
-            .crafts
-            .retain(|craft| craft.make_id != make_id || craft.started != started);
+        // Several of a thing started in the same second look alike; only one goes.
+        let crafts = &mut self.player_data.home.crafts;
+        if let Some(index) = crafts
+            .iter()
+            .position(|craft| craft.make_id == make_id && craft.started == started)
+        {
+            crafts.remove(index);
+        }
         self.publish_roster();
         if let Some(uid) = self.active_uid
             && let Ok(Some(mut profile)) = Profile::load(uid)
@@ -936,7 +940,11 @@ impl Monitor {
                 }
                 match &event {
                     crate::home_decode::Event::Queue(queue) => {
-                        tracing::info!("teapot: crafting queue read, {} in it", queue.len());
+                        tracing::info!(
+                            "teapot: crafting queue read, {} in it, {} sped up by a friend",
+                            queue.len(),
+                            queue.iter().filter(|craft| craft.speedup > 0).count()
+                        );
                     }
                     crate::home_decode::Event::Pots(pots) => tracing::info!(
                         "teapot: jar {} and bounty {} read",
