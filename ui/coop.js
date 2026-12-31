@@ -1,14 +1,16 @@
 // Those met in co-op: the characters they brought, what their profiles told, and their pings.
 // The first part only works on the data (scripts/test_players.js runs it), the rest draws the page.
 const Coop = (() => {
+  // Those whose name the game has not told are kept, but not shown.
+  const named = visitors => visitors.filter(v => v.player.name);
   // `born` is the test of a birthday against the range asked for.
   function filter(visitors, q, born = () => true) {
     const needle = String(q || '').trim().toLowerCase();
-    return visitors.filter(v => born(v.profile?.birthday) && [v.player.name, v.player.uid, v.player.signature,
+    return named(visitors).filter(v => born(v.profile?.birthday) && [v.player.name, v.player.uid, v.player.signature,
       ...v.characters.map(c => c.name), ...v.showcase.map(c => c.name)].join('\n').toLowerCase().includes(needle));
   }
   const pingClass = ms => (ms < 80 ? 'good' : ms < 180 ? 'fair' : 'bad');
-  return { filter, pingClass };
+  return { filter, named, pingClass };
 })();
 
 if (typeof module !== 'undefined') module.exports = Coop;
@@ -23,7 +25,31 @@ function coopSet(key, value) {
   if (key === 'q') coopQuery = value;
   else coopBorn[key] = value;
   coopPage = 1;
+  coopRemoveAsked = null;
   renderCoopList();
+}
+
+// Removing is asked for twice.  What is removed is what was there at the first click.
+function coopAskRemove(key, uids) {
+  if (coopRemoveAsked?.key !== key) {
+    coopRemoveAsked = { key, uids };
+    renderCoopList();
+    return;
+  }
+  const chosen = coopRemoveAsked.uids;
+  coopRemoveAsked = null;
+  invoke('remove_coop', { uids: chosen }).then(() => loadPageData('coop', true));
+}
+
+const coopRemoveOne = uid => coopAskRemove(String(uid), [uid]);
+const coopRemoveFound = () => coopAskRemove('found', coopFound().map(v => v.player.uid));
+const coopRemoveNameless = () => coopAskRemove('nameless', coopData.visitors.filter(v => !v.player.name).map(v => v.player.uid));
+
+const coopFound = () => Coop.filter(coopData.visitors, coopQuery, birthday => Players.birthdayWithin(birthday, coopBorn));
+
+function coopRemoveButton(key, call, text) {
+  const asked = coopRemoveAsked?.key === key;
+  return `<button class="btn btn-sm ${asked ? 'btn-danger' : 'btn-ghost'}" onclick="${call}">${asked ? '<span>Точно удалить?</span>' : text}</button>`;
 }
 
 function coopGo(page) {
@@ -32,6 +58,7 @@ function coopGo(page) {
   document.getElementById('coopList')?.scrollIntoView({ block: 'start' });
 }
 let coopClearAsked = false;
+let coopRemoveAsked = null;
 const coopOpen = new Set();
 
 const coopImage = (name, type) => (name
@@ -115,7 +142,10 @@ function coopVisitorHtml(v, pings, now) {
           <span data-ping="${player.uid}">${coopPingHtml(pings[player.uid])}</span>
           · <span>встреч:</span> ${v.visits} · <span>впервые:</span> <span translate="no">${coopDate(v.first_seen)}</span></div>
       </div>
-      <button class="btn btn-sm btn-primary" onclick="playersCopy(${player.uid})">Копировать UID</button>
+      <div class="pl-side">
+        <button class="btn btn-sm btn-primary" onclick="playersCopy(${player.uid})">Копировать UID</button>
+        ${coopRemoveButton(String(player.uid), `coopRemoveOne(${player.uid})`, '<span>Удалить</span>')}
+      </div>
     </div>
     ${coopProfileHtml(v)}
     ${v.characters.length ? `<div class="co-grid">${v.characters.map(c => coopCharacterHtml(player.uid, c)).join('')}</div>` : ''}
@@ -132,13 +162,20 @@ function renderCoopList() {
   const root = document.getElementById('coopList');
   if (!root || !coopData) return;
   const now = Math.floor(Date.now() / 1000);
-  const found = Coop.filter(coopData.visitors, coopQuery, birthday => Players.birthdayWithin(birthday, coopBorn));
+  const found = coopFound();
+  const nameless = coopData.visitors.length - Coop.named(coopData.visitors).length;
+  const filtering = coopQuery.trim() || coopBorn.bornFromMonth || coopBorn.bornToMonth;
   const shown = Players.paged(found, coopPage, COOP_PAGE_SIZE);
   coopPage = shown.page;
-  const empty = coopData.visitors.length
+  const empty = coopData.visitors.length > nameless
     ? 'Никто не подходит под фильтры.'
     : 'Пока никого. Записи появятся, когда в мире окажется другой игрок при запущенном захвате.';
+  const actions = [
+    filtering && found.length ? coopRemoveButton('found', 'coopRemoveFound()', `<span>Удалить найденных:</span> ${found.length}`) : '',
+    nameless ? `<span class="sub"><span>без имени, скрыто:</span> ${nameless}</span>${coopRemoveButton('nameless', 'coopRemoveNameless()', '<span>Удалить их</span>')}` : '',
+  ].join('');
   root.innerHTML = `
+    ${actions ? `<div class="pl-line">${actions}</div>` : ''}
     ${pagerHtml(shown, 'coopGo')}
     ${shown.items.map(v => coopVisitorHtml(v, coopData.pings, now)).join('') || `<div class="card"><div class="sub">${empty}</div></div>`}
     ${pagerHtml(shown, 'coopGo')}`;

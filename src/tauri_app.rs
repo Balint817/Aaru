@@ -3905,6 +3905,12 @@ fn get_coop_live() -> serde_json::Value {
 }
 
 #[tauri::command]
+fn remove_coop(uids: Vec<u32>) -> Result<(), String> {
+    let path = crate::coop_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
+    crate::coop::remove(&path, &uids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn clear_coop() -> Result<(), String> {
     let path = crate::coop_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
     crate::coop::clear(&path).map_err(|e| e.to_string())
@@ -6487,6 +6493,7 @@ pub fn run(
             get_coop,
             get_coop_live,
             clear_coop,
+            remove_coop,
             get_blacklist,
             clear_players,
             hide_player,

@@ -12,6 +12,10 @@
 (() => {
   'use strict';
   const DICT = {
+ "Точно удалить?": "Really delete?",
+ "Удалить найденных:": "Delete those found:",
+ "без имени, скрыто:": "without a name, hidden:",
+ "Удалить их": "Delete them",
  "Только с PSN или Xbox": "Only with PSN or Xbox",
  "Номер аккаунта скопирован": "Account number copied",
  "скрыто давно не виденных:": "not seen for over an hour, hidden:",

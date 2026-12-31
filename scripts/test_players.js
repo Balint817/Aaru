@@ -53,6 +53,10 @@ assert.ok(Players.birthdayWithin(undefined, {}) && !Players.birthdayWithin(undef
 assert.deepStrictEqual(Players.paged([1, 2, 3, 4, 5], 9, 2), { items: [5], page: 3, pages: 3 });
 // The co-op history is searched by player and by character, and pings are graded.
 const Coop = require('../ui/coop.js');
+// Those without a name are kept, not shown.
+const nameless = { player: { uid: 5, name: '', signature: '' }, characters: [], showcase: [] };
+assert.strictEqual(Coop.filter([nameless], '').length, 0);
+assert.strictEqual(Coop.filter([nameless], '5').length, 0);
 const visitors = [{ player: { uid: 7, name: 'Alt', signature: '' }, characters: [{ name: 'Zhongli' }], showcase: [] }];
 assert.strictEqual(Coop.filter(visitors, 'zhong').length, 1);
 assert.strictEqual(Coop.filter(visitors, 'skirk').length, 0);

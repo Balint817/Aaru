@@ -610,6 +610,14 @@ pub fn live(path: &Path, now: i64) -> (BTreeMap<u32, u32>, BTreeMap<String, [f32
     })
 }
 
+/// Forgets those named.  One who is still in the world is taken down again.
+pub fn remove(path: &Path, uids: &[u32]) -> std::io::Result<()> {
+    with_state(path, |state| {
+        state.book.visitors.retain(|uid, _| !uids.contains(uid));
+        save(path, &state.book)
+    })
+}
+
 pub fn clear(path: &Path) -> std::io::Result<()> {
     with_state(path, |state| {
         state.book.visitors.clear();
