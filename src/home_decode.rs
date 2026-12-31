@@ -214,7 +214,7 @@ pub enum Event {
     },
     /// Taken from the queue, finished or with a vial.
     CraftTaken {
-        make_id: u32,
+        make_ids: Vec<u32>,
     },
     /// The whole crafting queue, as the server has it.
     Queue(Vec<Craft>),
@@ -479,10 +479,19 @@ fn craft(command_id: u16, body: &Fields, at: i64, catalog: &Catalog) -> Option<E
         CMD_CRAFT_START if body.len() == 2 && number(body, 1)? >= 10_000_000 => {
             Some(Event::CraftStarted { make_id: known(body, 11)?, at })
         }
-        CMD_CRAFT_TAKE if body.len() == 1 => Some(Event::CraftTaken { make_id: known(body, 2)? }),
-        CMD_CRAFT_VIAL if body.len() == 1 => {
-            let inner = part(body, 5)?;
-            Some(Event::CraftTaken { make_id: known(&inner, 7)? })
+        CMD_CRAFT_TAKE if body.len() <= 2 => {
+            Some(Event::CraftTaken { make_ids: vec![known(body, 2)?] })
+        }
+        // One `5: {2: vials, 7: recipe, 14: place}` for each thing taken: a vial on one, or "claim all".
+        CMD_CRAFT_VIAL if !body.is_empty() => {
+            let make_ids = body
+                .iter()
+                .map(|(field, value)| match (field, value) {
+                    (5, Value::Bytes(bytes)) => known(&fields(bytes)?, 7),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(Event::CraftTaken { make_ids })
         }
         _ => None,
     }
@@ -665,17 +674,19 @@ impl HomeKnown {
                 }
                 self.pots = Some(*pots);
             }
-            Event::CraftTaken { make_id } => {
-                // The one that was started first is the one that is ready first.
-                let oldest = self
-                    .crafts
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, craft)| craft.make_id == *make_id)
-                    .min_by_key(|(_, craft)| craft.started)
-                    .map(|(index, _)| index);
-                if let Some(index) = oldest {
-                    self.crafts.remove(index);
+            Event::CraftTaken { make_ids } => {
+                for make_id in make_ids {
+                    // The one that was started first is the one that is ready first.
+                    let oldest = self
+                        .crafts
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, craft)| craft.make_id == *make_id)
+                        .min_by_key(|(_, craft)| craft.started)
+                        .map(|(index, _)| index);
+                    if let Some(index) = oldest {
+                        self.crafts.remove(index);
+                    }
                 }
             }
         }
@@ -855,6 +866,18 @@ mod tests {
         let event = parse(CMD_CRAFT_QUEUE, &empty, &catalog()).unwrap();
         assert!(known.apply(&event, &catalog(), |_| None));
         assert!(known.crafts.is_empty());
+    }
+
+    #[test]
+    fn claiming_all_takes_each_thing_once() {
+        let one = |place: u64| bytes_field(5, &[number_field(7, 1332), number_field(14, place)].concat());
+        let request = with_header([one(0), one(1)].concat());
+        let event = parse(CMD_CRAFT_VIAL, &request, &catalog()).unwrap();
+        assert_eq!(event, Event::CraftTaken { make_ids: vec![1332, 1332] });
+        let craft = Craft { make_id: 1332, furnishing: 0, started: 0, seconds: None, speedup: 0 };
+        let mut known = HomeKnown { crafts: vec![craft; 3], ..HomeKnown::default() };
+        assert!(known.apply(&event, &catalog(), |_| None));
+        assert_eq!(known.crafts.len(), 1);
     }
 
     #[test]

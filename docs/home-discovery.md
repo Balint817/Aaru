@@ -23,7 +23,7 @@ below are the ones seen in the captures of game version 7.x, for reference only.
 | Realm Currency on hand | login and whenever it changes | player property `10042` | 28404 |
 | Craft started | client request | `1: avatar`, `11: recipe id` | 9652 |
 | Finished craft taken | client request | `2: recipe id` | 29585 |
-| Craft finished with a vial | client request | `5: {2: count, 7: recipe id}` | 4726 |
+| Vial on a craft, or "claim all" | client request | one `5: {2: vials, 7: recipe id, 14: place}` for each | 4726 |
 
 The three craft requests are too plain to recognise by their make-up, so they are matched by command id, and so is
 the queue (an empty one has no content). These ids must be updated for a new game version. Recipe ids, furnishings and
