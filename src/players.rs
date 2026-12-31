@@ -58,6 +58,11 @@ pub struct Player {
     /// The rest is only told of friends.
     pub friend: bool,
     pub nickname: String,
+    /// The names of the friend's console accounts, where the game tells them.
+    pub psn: String,
+    pub gamertag: String,
+    /// The number of the Xbox account.
+    pub xuid: String,
     pub showcase: Vec<Shown>,
     pub active_at: Option<i64>,
     /// Whether the friend was online, and when that was last told.
@@ -283,6 +288,9 @@ fn friend(bytes: &[u8]) -> Option<Player> {
         signature: text(&list, 6),
         namecard: number(&list, 13),
         nickname: text(&list, 17),
+        psn: text(&list, 11),
+        gamertag: text(&list, 31),
+        xuid: text(&list, 32),
         picture,
         platform: number(&list, 27),
         showcase,
@@ -369,6 +377,9 @@ impl Book {
             {
                 player.friend = true;
                 player.nickname = old.nickname;
+                player.psn = old.psn;
+                player.gamertag = old.gamertag;
+                player.xuid = old.xuid;
                 player.showcase = old.showcase;
                 player.active_at = old.active_at;
                 // Only those online are offered for co-op.
@@ -670,7 +681,7 @@ mod tests {
     fn friends() -> Vec<Player> {
         let one = |uid: u64| {
             let shown = [num(1, 10_000_052), num(2, 90), num(4, 3)].concat();
-            let entry = [num(1, uid), msg(2, b"friend"), num(3, 60), num(5, 9), num(12, 1_798_702_342), msg(17, b"nick"), msg(22, &shown)];
+            let entry = [num(1, uid), msg(2, b"friend"), num(3, 60), num(5, 9), num(12, 1_798_702_342), msg(17, b"nick"), msg(11, b"psn"), msg(31, b"tag"), msg(32, b"123"), msg(22, &shown)];
             let online = if uid == 700_000_009 { num(7, 1) } else { Vec::new() };
             msg(10, &[entry.concat(), online].concat())
         };
@@ -689,6 +700,8 @@ mod tests {
         let player = &book.players[&700_000_001];
         assert!(player.friend && player.online && player.join == 2);
         assert_eq!((player.nickname.as_str(), player.showcase[0].constellation), ("nick", 3));
+        assert_eq!((player.psn.as_str(), player.gamertag.as_str()), ("psn", "tag"));
+        assert_eq!(player.xuid, "123");
 
         let state = |uid, online| msg(2, &[num(1, uid), num(2, online)].concat());
         let states = parse_online(&[head(), state(700_000_001, 0), state(700_000_009, 1)].concat()).unwrap();

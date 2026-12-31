@@ -37,7 +37,7 @@ const Players = (() => {
   function matches(player, f, now) {
     if (isStale(player, now) || !birthdayWithin(player.birthday, f)) return false;
     const q = String(f.q || '').trim().toLowerCase();
-    if (q && !`${player.name}\n${player.nickname || ''}\n${player.signature}\n${player.uid}`.toLowerCase().includes(q)) return false;
+    if (q && !`${player.name}\n${player.nickname || ''}\n${player.signature}\n${player.uid}\n${player.psn || ''}\n${player.gamertag || ''}`.toLowerCase().includes(q)) return false;
     const within = (value, min, max) => {
       const lo = num(min);
       const hi = num(max);
@@ -185,6 +185,24 @@ async function playersCopyBlocked(uid) {
   }
 }
 
+const playersXuidOpen = new Set();
+
+function playersShowXuid(uid) {
+  if (!playersXuidOpen.delete(uid)) playersXuidOpen.add(uid);
+  renderPlayersList();
+}
+
+async function playersCopyXuid(uid) {
+  const text = playersData.players.find(p => p.uid === uid)?.xuid;
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('Номер аккаунта скопирован', 'info');
+  } catch (_) {
+    showToast(text, 'info');
+  }
+}
+
 function playerBlockedHtml(player) {
   const list = playersBlocked[player.uid];
   if (!list) return '';
@@ -222,8 +240,16 @@ function playerRowHtml(player, now) {
   if (player.join === 1) chips.push('<span>вход свободный</span>');
   if (player.join === 2) chips.push('<span>вход по запросу</span>');
   if (player.in_world) chips.push(`<span>в мире:</span> ${player.in_world}`);
+  if (player.psn) chips.push(`<span translate="no">PSN: ${esc(player.psn)}</span>`);
   if (player.platform) chips.push(`<span>${Players.PLATFORMS[player.platform] || 'другая платформа'}</span>`);
   if (player.blocks_you) chips.push('<span class="pl-warn">вы в чёрном списке</span>');
+  // The account number is shown once the gamertag is clicked, and copied when clicked itself.
+  const open = playersXuidOpen.has(player.uid);
+  let xbox = '';
+  if (player.gamertag) {
+    xbox = `<button class="pill pl-blocked-toggle" aria-expanded="${open}"${player.xuid ? ` onclick="playersShowXuid(${player.uid})"` : ' disabled'}><span translate="no">Xbox: ${esc(player.gamertag)}</span>${player.xuid ? (open ? ' ▴' : ' ▾') : ''}</button>`;
+    if (open && player.xuid) xbox += `<button class="pill pl-blocked-uid" onclick="playersCopyXuid(${player.uid})"><span class="pl-uid" translate="no">${esc(player.xuid)}</span></button>`;
+  }
   const blocked = player.blocked
     ? `<button class="pill pl-blocked-toggle" aria-expanded="${!!playersBlocked[player.uid]}" onclick="playersShowBlocked(${player.uid})"><span>в чёрном списке игрока:</span> ${player.blocked} ${playersBlocked[player.uid] ? '▴' : '▾'}</button>`
     : '';
@@ -235,7 +261,7 @@ function playerRowHtml(player, now) {
     <div class="home-main">
       <div class="pl-line"><strong translate="no">${esc(player.name)}</strong>${player.nickname ? `<span class="sub" translate="no">(${esc(player.nickname)})</span>` : ''}<span class="pl-uid">${player.uid}</span><span class="sub">AR ${player.ar} · WL ${player.wl}</span></div>
       ${player.signature ? `<div class="sub" translate="no">${esc(player.signature)}</div>` : ''}
-      <div class="pl-chips">${chips.map(c => `<span class="pill">${c}</span>`).join('')}${blocked}</div>
+      <div class="pl-chips">${chips.map(c => `<span class="pill">${c}</span>`).join('')}${xbox}${blocked}</div>
       ${playerBlockedHtml(player)}
       ${showcase ? `<div class="sub pl-showcase"><span>Витрина:</span> ${showcase}</div>` : ''}
     </div>

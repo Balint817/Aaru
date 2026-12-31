@@ -12,6 +12,7 @@
 (() => {
   'use strict';
   const DICT = {
+ "Номер аккаунта скопирован": "Account number copied",
  "скрыто давно не виденных:": "not seen for over an hour, hidden:",
  "ДР от": "Birthday from",
  "ДР до": "Birthday to",
