@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::players::{Entry, Fields, Player, Shown, Value, body, entry, fields, is_uid, number, packed, parts, text};
+use crate::players::{Entry, Fields, Picture, Player, Shown, Value, body, entry, fields, is_uid, number, packed, parts, text};
 
 /// Without a ping for this long, no one counts as being in the world any more.
 const PING_SECS: i64 = 10;
@@ -330,7 +330,8 @@ fn details(body: &Fields) -> Option<Event> {
 }
 
 fn profile(body: &Fields) -> Option<Event> {
-    let [(6, Value::Bytes(bytes))] = body.as_slice() else {
+    // A search by UID among friends adds a number of its own (7) next to the profile.
+    let ([(6, Value::Bytes(bytes))] | [(6, Value::Bytes(bytes)), (7, Value::Number(_))]) = body.as_slice() else {
         return None;
     };
     let list = fields(bytes)?;
@@ -342,6 +343,11 @@ fn profile(body: &Fields) -> Option<Event> {
         signature: text(&list, 5),
         wl: number(&list, 7),
         namecard: number(&list, 14),
+        picture: parts(&list, 25).next().and_then(fields).map_or_else(Picture::default, |p| Picture {
+            avatar: number(&p, 1),
+            costume: number(&p, 2),
+            id: number(&p, 3),
+        }),
         ..Player::default()
     };
     if !is_uid(player.uid) || player.name.is_empty() || !(1..=60).contains(&player.ar) || player.namecard <= 200_000 {
@@ -372,6 +378,14 @@ fn profile(body: &Fields) -> Option<Event> {
         showcase,
     };
     Some(Event::Profile { player: Box::new(player), profile: Box::new(profile) })
+}
+
+/// The player and what is told of them, if a message is an opened profile.
+pub fn parse_profile(message: &[u8]) -> Option<(Player, Profile)> {
+    match profile(&body(message)?)? {
+        Event::Profile { player, profile } => Some((*player, *profile)),
+        _ => None,
+    }
 }
 
 /// What a message from the server tells about co-op, if anything.

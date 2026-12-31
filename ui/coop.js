@@ -3,11 +3,36 @@
 const Coop = (() => {
   // Those whose name the game has not told are kept, but not shown.
   const named = visitors => visitors.filter(v => v.player.name);
-  // `born` is the test of a birthday against the range asked for.
-  function filter(visitors, q, born = () => true) {
+  // `born` is the test of a birthday against the range asked for, `here` the pings of those in the
+  // world.  Without a sort the order stays: those in the world first, then the latest.
+  function filter(visitors, q, born = () => true, f = {}, here = {}, now = 0) {
     const needle = String(q || '').trim().toLowerCase();
-    return named(visitors).filter(v => born(v.profile?.birthday) && [v.player.name, v.player.uid, v.player.signature,
-      ...v.characters.map(c => c.name), ...v.showcase.map(c => c.name)].join('\n').toLowerCase().includes(needle));
+    const num = value => (value === '' || value === undefined || value === null ? null : Number(value));
+    const within = (value, min, max) => (num(min) === null || value >= num(min)) && (num(max) === null || value <= num(max));
+    const found = named(visitors).filter(v => {
+      const p = v.player;
+      if (!born(p.birthday || v.profile?.birthday)) return false;
+      if (f.friends && Boolean(p.friend) !== (f.friends === 'yes')) return false;
+      if (f.platform && String(p.platform) !== f.platform) return false;
+      if (!within(p.ar, f.arMin, f.arMax) || !within(p.wl, f.wlMin, f.wlMax) || !within(v.visits, f.visitsMin)) return false;
+      if (f.last === 'older' && !(now - v.last_seen > 604800)) return false;
+      if (f.last !== 'older' && num(f.last) !== null && !(now - v.last_seen <= num(f.last))) return false;
+      if (f.profile && Boolean(v.profile) !== (f.profile === 'yes')) return false;
+      if (f.details && (!v.profile || v.profile.details_shown !== (f.details === 'shown'))) return false;
+      if (f.account && !(p.psn || p.gamertag)) return false;
+      if (f.here && here[p.uid] === undefined) return false;
+      return [p.name, p.nickname, p.uid, p.signature, p.psn, p.gamertag,
+        ...v.characters.map(c => c.name), ...v.showcase.map(c => c.name)].join('\n').toLowerCase().includes(needle);
+    });
+    const value = {
+      name: v => v.player.name.toLowerCase(), ar: v => v.player.ar, visits: v => v.visits, first: v => v.first_seen,
+    }[f.sort];
+    // Names go up, everything else down, unless turned round.
+    if (value) {
+      const way = f.sort === 'name' ? 1 : -1;
+      found.sort((x, y) => (value(x) < value(y) ? -way : value(x) > value(y) ? way : 0));
+    }
+    return f.reverse ? found.reverse() : found;
   }
   const pingClass = ms => (ms < 80 ? 'good' : ms < 180 ? 'fair' : 'bad');
   return { filter, named, pingClass };
@@ -19,11 +44,16 @@ let coopData = null;
 let coopQuery = '';
 let coopPage = 1;
 const COOP_PAGE_SIZE = 10;
-const coopBorn = { bornFromMonth: '', bornFromDay: '', bornToMonth: '', bornToDay: '' };
+const COOP_DEFAULTS = {
+  friends: '', platform: '', arMin: '', arMax: '', wlMin: '', wlMax: '', visitsMin: '', last: '', profile: '',
+  details: '', account: false, here: false, sort: '', reverse: false,
+  bornFromMonth: '', bornFromDay: '', bornToMonth: '', bornToDay: '',
+};
+let coopFilter = { ...COOP_DEFAULTS };
 
 function coopSet(key, value) {
   if (key === 'q') coopQuery = value;
-  else coopBorn[key] = value;
+  else coopFilter[key] = value;
   coopPage = 1;
   coopRemoveAsked = null;
   renderCoopList();
@@ -45,7 +75,25 @@ const coopRemoveOne = uid => coopAskRemove(String(uid), [uid]);
 const coopRemoveFound = () => coopAskRemove('found', coopFound().map(v => v.player.uid));
 const coopRemoveNameless = () => coopAskRemove('nameless', coopData.visitors.filter(v => !v.player.name).map(v => v.player.uid));
 
-const coopFound = () => Coop.filter(coopData.visitors, coopQuery, birthday => Players.birthdayWithin(birthday, coopBorn));
+const coopFound = () => Coop.filter(coopData.visitors, coopQuery, birthday => Players.birthdayWithin(birthday, coopFilter),
+  coopFilter, coopData.pings, Math.floor(Date.now() / 1000));
+
+function coopReset() {
+  coopQuery = '';
+  coopFilter = { ...COOP_DEFAULTS };
+  coopPage = 1;
+  coopRemoveAsked = null;
+  renderCoop();
+}
+
+// From the Players tab to the same player here.
+function coopShow(uid) {
+  coopQuery = String(uid);
+  coopFilter = { ...COOP_DEFAULTS };
+  coopPage = 1;
+  setPage('coop');
+  renderCoop();
+}
 
 function coopRemoveButton(key, call, text) {
   const asked = coopRemoveAsked?.key === key;
@@ -109,20 +157,17 @@ function coopCharacterHtml(uid, c) {
 
 function coopProfileHtml(v) {
   const p = v.profile;
-  if (!p) return '<div class="sub">Откройте профиль этого игрока в меню совместной игры, чтобы дополнить запись.</div>';
-  const chips = [];
-  chips.push(`<span>достижения:</span> ${p.achievements}`);
-  if (p.abyss) chips.push(`<span>Бездна:</span> ${p.abyss[0]}-${p.abyss[1]}${p.abyss_stars ? ` · ${p.abyss_stars} ★` : ''}`);
-  if (p.theater_act) chips.push(`<span>Театр, акт:</span> ${p.theater_act}${p.stella ? ` · <span>звёзды:</span> ${p.stella}` : ''}${p.arcana ? ` · <span>аркана:</span> ${p.arcana}` : ''}`);
-  if (p.stygian) chips.push(`<span>Натиск, сложность:</span> ${p.stygian[0]} · ${p.stygian[1]} <span>с</span>`);
-  chips.push(`<span>макс. дружба:</span> ${p.max_friendships}`);
-  if (p.birthday) {
-    const day = new Date(2000, p.birthday[0] - 1, p.birthday[1])
+  const player = v.player;
+  const chips = p ? profileChips(p) : [];
+  if (player.friend) chips.unshift('<span>друг</span>');
+  if (player.birthday) {
+    const day = new Date(2000, player.birthday[0] - 1, player.birthday[1])
       .toLocaleDateString(window.AaruI18n?.lang === 'en' ? 'en-GB' : 'ru-RU', { day: 'numeric', month: 'long' });
     chips.push(`<span>день рождения:</span> <span translate="no">${day}</span>`);
   }
-  if (!p.details_shown) chips.push(`<span class="pl-warn">${p.constellations_shown ? 'скрыто всё, кроме созвездий' : 'детали персонажей скрыты'}</span>`);
-  return `<div class="pl-chips">${chips.map(c => `<span class="pill">${c}</span>`).join('')}</div>`;
+  const all = chips.map(c => `<span class="pill">${c}</span>`).join('') + accountHtml(player);
+  const hint = p ? '' : '<div class="sub">Откройте профиль этого игрока в меню совместной игры, чтобы дополнить запись.</div>';
+  return `${all ? `<div class="pl-chips">${all}</div>` : ''}${hint}`;
 }
 
 function coopVisitorHtml(v, pings, now) {
@@ -134,7 +179,7 @@ function coopVisitorHtml(v, pings, now) {
     <div class="co-head">
       ${coopImage(v.picture, 'pl-picture')}
       <div class="home-main">
-        <div class="pl-line"><strong translate="no">${esc(player.name || '?')}</strong><span class="pl-uid">${player.uid}</span>
+        <div class="pl-line"><strong translate="no">${esc(player.name || '?')}</strong>${player.nickname ? `<span class="sub" translate="no">(${esc(player.nickname)})</span>` : ''}<span class="pl-uid">${player.uid}</span>
           ${player.ar ? `<span class="sub">AR ${player.ar} · WL ${player.wl}</span>` : ''}
           ${player.platform ? `<span class="sub">${Players.PLATFORMS[player.platform] || 'другая платформа'}</span>` : ''}</div>
         ${player.signature ? `<div class="sub" translate="no">${esc(player.signature)}</div>` : ''}
@@ -164,7 +209,8 @@ function renderCoopList() {
   const now = Math.floor(Date.now() / 1000);
   const found = coopFound();
   const nameless = coopData.visitors.length - Coop.named(coopData.visitors).length;
-  const filtering = coopQuery.trim() || coopBorn.bornFromMonth || coopBorn.bornToMonth;
+  const filtering = coopQuery.trim()
+    || Object.keys(COOP_DEFAULTS).some(k => k !== 'sort' && k !== 'reverse' && String(coopFilter[k]) !== String(COOP_DEFAULTS[k]));
   const shown = Players.paged(found, coopPage, COOP_PAGE_SIZE);
   coopPage = shown.page;
   const empty = coopData.visitors.length > nameless
@@ -184,6 +230,13 @@ function renderCoopList() {
 function renderCoop() {
   const root = document.getElementById('page-coop');
   if (!root || !coopData) return;
+  const f = coopFilter;
+  const number = (key, label, width = 60) => `<label class="home-rate">${label}
+    <input type="number" style="width:${width}px;" value="${esc(f[key])}" oninput="coopSet('${key}', this.value)"></label>`;
+  const select = (key, label, options) => `<label class="home-rate">${label}
+    <select onchange="coopSet('${key}', this.value)">${options.map(([value, text]) =>
+      `<option value="${value}"${String(f[key]) === String(value) ? ' selected' : ''}>${esc(text)}</option>`).join('')}</select></label>`;
+  const check = (key, label) => homeCheck(!!f[key], `coopSet('${key}', ${!f[key]});renderCoop()`, label);
   root.innerHTML = `
     <div class="page-head">
       <div><div class="h1">Кооп</div>
@@ -192,7 +245,23 @@ function renderCoop() {
     </div>
     <div class="card home-block"><div class="home-options"><label class="home-rate">Игрок, UID или персонаж
       <input type="text" style="width:220px;" value="${esc(coopQuery)}" oninput="coopSet('q', this.value)"></label>
-      ${birthdayFilterHtml(coopBorn, 'coopSet')}</div></div>
+      ${number('arMin', 'AR от')} ${number('arMax', 'AR до')}
+      ${number('wlMin', 'WL от', 50)} ${number('wlMax', 'WL до', 50)}
+      ${number('visitsMin', 'Встреч от')}
+      ${select('last', 'Был в мире', [['', 'когда угодно'], [3600, 'за час'], [86400, 'за сутки'], [604800, 'за неделю'], ['older', 'больше недели назад']])}
+      ${select('friends', 'Друзья', [['', 'неважно'], ['yes', 'только друзья'], ['no', 'без друзей']])}
+      ${select('platform', 'Платформа', [['', 'любая'], ['3', 'ПК'], ['2', 'Android'], ['1', 'iOS']])}
+      ${select('profile', 'Профиль', [['', 'неважно'], ['yes', 'открывался'], ['no', 'не открывался']])}
+      ${select('details', 'Детали персонажей', [['', 'неважно'], ['shown', 'открыты'], ['hidden', 'скрыты']])}
+      ${birthdayFilterHtml(f, 'coopSet')}
+      ${check('account', 'Только с PSN или Xbox')}
+      ${check('here', 'Только сейчас в мире')}
+    </div>
+    <div class="home-options" style="margin-top:14px;">
+      ${select('sort', 'Сортировка', [['', 'по последней встрече'], ['first', 'по первой встрече'], ['visits', 'по числу встреч'], ['name', 'по имени'], ['ar', 'по AR']])}
+      ${check('reverse', 'В обратном порядке')}
+      <button class="btn btn-sm btn-ghost" onclick="coopReset()">Сбросить фильтры</button>
+    </div></div>
     <div id="coopList"></div>`;
   renderCoopList();
 }

@@ -6,11 +6,13 @@
 //!
 //! This module only needs `std`, `serde` and `serde_json`, so that it can be tried on its own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+
+use crate::coop::Profile;
 
 /// The most players kept; past that, those listed longest ago are dropped.
 const LIMIT: usize = 20_000;
@@ -55,6 +57,8 @@ pub struct Player {
     pub blocks_you: bool,
     /// When the player was last in the co-op list, or found by UID.
     pub listed_at: Option<i64>,
+    /// When the player's profile was last opened.
+    pub viewed_at: Option<i64>,
     /// The rest is only told of friends.
     pub friend: bool,
     pub nickname: String,
@@ -323,25 +327,6 @@ pub fn parse_friends(message: &[u8]) -> Option<Vec<Player>> {
     (friends.len() == body.len()).then_some(friends)
 }
 
-/// The player and birthday an opened profile tells of, if a message is a profile.
-pub fn parse_profile(message: &[u8]) -> Option<(u32, [u32; 2])> {
-    let body = body(message)?;
-    let [(6, Value::Bytes(detail))] = body.as_slice() else {
-        return None;
-    };
-    let list = fields(detail)?;
-    let birthday = fields(parts(&list, 6).next()?)?;
-    let (month, day) = (number(&birthday, 1), number(&birthday, 2));
-    let uid = number(&list, 1);
-    (is_uid(uid)
-        && !text(&list, 2).is_empty()
-        && (1..=60).contains(&number(&list, 3))
-        && number(&list, 14) > 200_000
-        && (1..=12).contains(&month)
-        && (1..=31).contains(&day))
-    .then_some((uid, [month, day]))
-}
-
 /// The player and console accounts an opened profile of Miliastra Wonderland tells of, if a
 /// message is one.  It tells them of those who are not friends, too.
 pub fn parse_account(message: &[u8]) -> Option<(u32, Account)> {
@@ -388,6 +373,8 @@ pub struct Book {
     pub birthdays: BTreeMap<u32, [u32; 2]>,
     /// Console accounts from opened profiles, kept apart likewise.
     pub accounts: BTreeMap<u32, Account>,
+    /// What opened profiles told, of anyone.
+    pub profiles: BTreeMap<u32, Profile>,
 }
 
 impl Book {
@@ -399,20 +386,21 @@ impl Book {
             }
             player.blocks_you = own.is_some_and(|own| blacklist.contains(&own));
             player.listed_at = Some(now);
-            // What only the friend list tells is kept.
-            if let Some(old) = self.players.remove(&player.uid)
-                && old.friend
-            {
-                player.friend = true;
-                player.nickname = old.nickname;
-                player.psn = old.psn;
-                player.gamertag = old.gamertag;
-                player.xuid = old.xuid;
-                player.showcase = old.showcase;
-                player.active_at = old.active_at;
-                // Only those online are offered for co-op.
-                player.online = true;
-                player.checked_at = Some(now);
+            if let Some(old) = self.players.remove(&player.uid) {
+                player.viewed_at = old.viewed_at;
+                // What only the friend list tells is kept.
+                if old.friend {
+                    player.friend = true;
+                    player.nickname = old.nickname;
+                    player.psn = old.psn;
+                    player.gamertag = old.gamertag;
+                    player.xuid = old.xuid;
+                    player.showcase = old.showcase;
+                    player.active_at = old.active_at;
+                    // Only those online are offered for co-op.
+                    player.online = true;
+                    player.checked_at = Some(now);
+                }
             }
             if blacklist.is_empty() {
                 self.blacklists.remove(&player.uid);
@@ -437,12 +425,13 @@ impl Book {
                 player.blocked = old.blocked;
                 player.blocks_you = old.blocks_you;
                 player.listed_at = old.listed_at;
+                player.viewed_at = old.viewed_at;
             }
             player.checked_at = Some(now);
             self.players.insert(player.uid, player);
         }
-        // Someone no longer a friend and never listed has nothing to stay for.
-        self.players.retain(|_, player| player.friend || player.listed_at.is_some());
+        // Someone no longer a friend, never listed nor looked at has nothing to stay for.
+        self.players.retain(|_, player| player.friend || player.listed_at.is_some() || player.viewed_at.is_some());
         self.trim(LIMIT);
     }
 
@@ -465,7 +454,7 @@ impl Book {
         match search {
             Search::Found(entry) => self.apply(vec![entry], own, now),
             Search::Missing(uid) => match self.players.get_mut(&uid) {
-                Some(player) if player.friend => {
+                Some(player) if player.friend || player.viewed_at.is_some() => {
                     player.online = false;
                     player.checked_at = Some(now);
                     player.listed_at = None;
@@ -475,6 +464,81 @@ impl Book {
                     self.blacklists.remove(&uid);
                 }
             },
+        }
+    }
+
+    /// Takes in an opened profile.  Its player is listed, whether online or not.
+    pub fn apply_profile(&mut self, told: Player, mut profile: Profile, own: Option<u32>, now: i64) {
+        let uid = told.uid;
+        if Some(uid) == own {
+            return;
+        }
+        profile.at = now;
+        if let Some(birthday) = profile.birthday {
+            self.birthdays.insert(uid, birthday);
+        }
+        let player = self.players.entry(uid).or_insert_with(|| Player { uid, ..Player::default() });
+        player.name = told.name;
+        player.signature = told.signature;
+        player.ar = told.ar;
+        player.wl = told.wl;
+        player.namecard = told.namecard;
+        if told.picture != Picture::default() {
+            player.picture = told.picture;
+        }
+        player.viewed_at = Some(now);
+        self.profiles.insert(uid, profile);
+        self.trim(LIMIT);
+    }
+
+    /// Adds what is known of a player from anywhere to what one list tells of them.
+    pub fn complete(&self, player: &mut Player, profile: &mut Option<Profile>) {
+        if let Some(known) = self.players.get(&player.uid) {
+            if known.friend {
+                player.friend = true;
+                player.nickname.clone_from(&known.nickname);
+                for (own, told) in [(&mut player.psn, &known.psn), (&mut player.gamertag, &known.gamertag), (&mut player.xuid, &known.xuid)] {
+                    own.clone_from(told);
+                }
+            }
+            if player.name.is_empty() {
+                player.name.clone_from(&known.name);
+                player.signature.clone_from(&known.signature);
+                player.ar = known.ar;
+                player.wl = known.wl;
+            }
+            if player.picture == Picture::default() {
+                player.picture = known.picture;
+            }
+        }
+        // What the friend list tells comes first.
+        if let Some(account) = self.accounts.get(&player.uid) {
+            for (own, told) in [(&mut player.psn, &account.psn), (&mut player.gamertag, &account.gamertag), (&mut player.xuid, &account.xuid)] {
+                if own.is_empty() {
+                    own.clone_from(told);
+                }
+            }
+        }
+        // Of two records of a profile the later counts.
+        if let Some(kept) = self.profiles.get(&player.uid)
+            && profile.as_ref().is_none_or(|own| own.at < kept.at)
+        {
+            *profile = Some(kept.clone());
+        }
+        player.birthday = profile.as_ref().and_then(|p| p.birthday).or_else(|| self.birthdays.get(&player.uid).copied());
+    }
+
+    /// Forgets players.  Those in `met` are in the co-op history, which still shows their
+    /// accounts and profiles, so these stay.
+    pub fn remove(&mut self, uids: &[u32], met: &BTreeSet<u32>) {
+        for uid in uids {
+            self.players.remove(uid);
+            self.blacklists.remove(uid);
+            if !met.contains(uid) {
+                self.birthdays.remove(uid);
+                self.accounts.remove(uid);
+                self.profiles.remove(uid);
+            }
         }
     }
 
@@ -508,15 +572,7 @@ impl Book {
             .filter(|p| !self.hidden.contains_key(&p.uid))
             .cloned()
             .map(|mut p| {
-                p.birthday = self.birthdays.get(&p.uid).copied();
-                // What the friend list tells comes first.
-                if let Some(account) = self.accounts.get(&p.uid) {
-                    for (own, told) in [(&mut p.psn, &account.psn), (&mut p.gamertag, &account.gamertag), (&mut p.xuid, &account.xuid)] {
-                        if own.is_empty() {
-                            own.clone_from(told);
-                        }
-                    }
-                }
+                self.complete(&mut p, &mut None);
                 p
             })
             .collect();
@@ -529,7 +585,7 @@ impl Book {
             return;
         }
         let mut old: Vec<(bool, Option<i64>, u32)> =
-            self.players.values().map(|p| (p.friend, p.listed_at, p.uid)).collect();
+            self.players.values().map(|p| (p.friend, p.listed_at.max(p.viewed_at), p.uid)).collect();
         old.sort_unstable();
         for (_, _, uid) in old.into_iter().take(excess) {
             self.players.remove(&uid);
@@ -541,7 +597,7 @@ impl Book {
 /// Reads a book as written down, also one from before only the co-op list was kept.
 pub fn read(bytes: &[u8]) -> serde_json::Result<Book> {
     let mut book: Book = serde_json::from_slice(bytes)?;
-    book.players.retain(|_, player| player.listed_at.is_some() || player.friend);
+    book.players.retain(|_, player| player.listed_at.is_some() || player.viewed_at.is_some() || player.friend);
     Ok(book)
 }
 
@@ -587,10 +643,17 @@ pub fn record_search(path: &Path, search: Search, own: Option<u32>, now: i64) ->
     change(path, |book| book.apply_search(search, own, now))
 }
 
-pub fn record_birthday(path: &Path, uid: u32, birthday: [u32; 2]) -> std::io::Result<()> {
-    change(path, |book| {
-        book.birthdays.insert(uid, birthday);
-    })
+pub fn record_profile(path: &Path, player: Player, profile: Profile, own: Option<u32>, now: i64) -> std::io::Result<()> {
+    change(path, |book| book.apply_profile(player, profile, own, now))
+}
+
+/// Gives `f` the book to read.
+pub fn read_with<R>(path: &Path, f: impl FnOnce(&Book) -> R) -> R {
+    with_book(path, |book| f(book))
+}
+
+pub fn remove(path: &Path, uids: &[u32], met: &BTreeSet<u32>) -> std::io::Result<()> {
+    change(path, |book| book.remove(uids, met))
 }
 
 pub fn record_account(path: &Path, uid: u32, account: Account) -> std::io::Result<()> {
@@ -624,12 +687,11 @@ pub fn restore(path: &Path, uid: u32) -> std::io::Result<()> {
 }
 
 /// Forgets the players; who was left out stays left out.
-pub fn clear(path: &Path) -> std::io::Result<()> {
+pub fn clear(path: &Path, met: &BTreeSet<u32>) -> std::io::Result<()> {
     change(path, |book| {
-        book.players.clear();
-        book.blacklists.clear();
-        book.birthdays.clear();
-        book.accounts.clear();
+        let mut all: BTreeSet<u32> = book.players.keys().copied().collect();
+        all.extend(book.birthdays.keys().chain(book.accounts.keys()).chain(book.profiles.keys()));
+        book.remove(&all.into_iter().collect::<Vec<_>>(), met);
     })
 }
 
@@ -784,17 +846,32 @@ mod tests {
     }
 
     #[test]
-    fn an_opened_profile_tells_the_birthday() {
+    fn an_opened_profile_is_kept_and_completes_both_lists() {
         let birthday = [num(1, 3), num(2, 26)].concat();
-        let detail = [num(1, 700_000_001), msg(2, b"name"), num(3, 60), msg(6, &birthday), num(14, 210_001)].concat();
-        let (uid, birthday) = parse_profile(&[head(), msg(6, &detail)].concat()).unwrap();
-        assert_eq!((uid, birthday), (700_000_001, [3, 26]));
+        let detail = [num(1, 700_000_100), msg(2, b"name"), num(3, 60), msg(6, &birthday), num(14, 210_001), num(18, 7)].concat();
+        // A search by UID among friends puts a number of its own next to the profile.
+        for message in [[head(), msg(6, &detail)].concat(), [head(), msg(6, &detail), num(7, 2)].concat()] {
+            let (player, profile) = crate::coop::parse_profile(&message).unwrap();
+            assert_eq!((player.uid, profile.achievements, profile.birthday), (700_000_100, 7, Some([3, 26])));
+        }
 
+        let (player, profile) = crate::coop::parse_profile(&[head(), msg(6, &detail), num(7, 2)].concat()).unwrap();
         let mut book = Book::default();
-        book.birthdays.insert(uid, birthday);
-        book.apply(list(), None, 10);
-        let players = book.listing(10).0;
-        assert_eq!(players.iter().filter_map(|p| p.birthday).collect::<Vec<_>>(), [[3, 26]]);
+        book.accounts.insert(700_000_100, Account { psn: "psn".into(), ..Account::default() });
+        book.apply_profile(player, profile, None, 10);
+        let listed = book.listing(10).0;
+        assert_eq!((listed[0].viewed_at, listed[0].birthday, listed[0].psn.as_str()), (Some(10), Some([3, 26]), "psn"));
+
+        let mut visitor = Player { uid: 700_000_100, ..Player::default() };
+        let mut known = None;
+        book.complete(&mut visitor, &mut known);
+        assert_eq!((visitor.name.as_str(), visitor.psn.as_str(), known.unwrap().achievements), ("name", "psn", 7));
+
+        // What the co-op history still shows stays when the player is removed.
+        book.remove(&[700_000_100], &BTreeSet::from([700_000_100]));
+        assert!(book.players.is_empty() && book.accounts.len() == 1 && book.profiles.len() == 1);
+        book.remove(&[700_000_100], &BTreeSet::new());
+        assert!(book.accounts.is_empty() && book.profiles.is_empty() && book.birthdays.is_empty());
     }
 
     #[test]
@@ -803,7 +880,7 @@ mod tests {
         let message = [num(7, 3), msg(11, &msg(1, &profile))].concat();
         let (uid, account) = parse_account(&message).unwrap();
         assert_eq!((uid, account.psn.as_str(), account.gamertag.as_str()), (700_000_001, "psn", ""));
-        assert!(parse_profile(&message).is_none() && parse_friends(&message).is_none());
+        assert!(crate::coop::parse_profile(&message).is_none() && parse_friends(&message).is_none());
 
         let mut book = Book::default();
         book.accounts.insert(uid, account);

@@ -3856,6 +3856,14 @@ fn get_coop(backend: tauri::State<'_, Arc<Backend>>) -> serde_json::Value {
         .map(|path| crate::coop::listing(&path, chrono::Utc::now().timestamp()))
         .unwrap_or_default();
     visitors.retain(|v| Some(v.player.uid) != own);
+    // What is known of them from elsewhere: friends, console accounts and opened profiles.
+    if let Some(path) = crate::players_path() {
+        crate::players::read_with(&path, |book| {
+            for v in &mut visitors {
+                book.complete(&mut v.player, &mut v.profile);
+            }
+        });
+    }
     let upgrades = upgrade_store::data();
     let live = live_data::current();
     let list: Vec<_> = visitors
@@ -3927,6 +3935,23 @@ fn get_players(backend: tauri::State<'_, Arc<Backend>>) -> serde_json::Value {
         .map(|path| crate::players::listing(&path, chrono::Utc::now().timestamp()))
         .unwrap_or_default();
     players.retain(|player| Some(player.uid) != own);
+    // What the co-op history and opened profiles know of them.
+    let met = crate::coop_path()
+        .map(|path| crate::coop::listing(&path, chrono::Utc::now().timestamp()).0)
+        .unwrap_or_default();
+    let met: std::collections::BTreeMap<u32, _> = met.into_iter().map(|v| (v.player.uid, v)).collect();
+    let mut profiles: std::collections::BTreeMap<u32, _> = std::collections::BTreeMap::new();
+    if let Some(path) = crate::players_path() {
+        crate::players::read_with(&path, |book| {
+            for player in &players {
+                let mut profile = met.get(&player.uid).and_then(|v| v.profile.clone());
+                book.complete(&mut player.clone(), &mut profile);
+                if let Some(profile) = profile {
+                    profiles.insert(player.uid, profile);
+                }
+            }
+        });
+    }
 
     let upgrades = upgrade_store::data();
     let live = live_data::current();
@@ -3966,6 +3991,15 @@ fn get_players(backend: tauri::State<'_, Arc<Backend>>) -> serde_json::Value {
             }
             let mut value = serde_json::to_value(player).unwrap_or_default();
             value["character"] = character.into();
+            if let Some(profile) = profiles.get(&player.uid) {
+                if let Some(birthday) = profile.birthday {
+                    value["birthday"] = serde_json::json!(birthday);
+                }
+                value["profile"] = serde_json::json!(profile);
+            }
+            if let Some(visitor) = met.get(&player.uid) {
+                value["met"] = serde_json::json!({ "visits": visitor.visits, "last_seen": visitor.last_seen });
+            }
             value
         })
         .collect();
@@ -4009,7 +4043,23 @@ fn restore_player(uid: u32) -> Result<(), String> {
 #[tauri::command]
 fn clear_players() -> Result<(), String> {
     let path = crate::players_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
-    crate::players::clear(&path).map_err(|e| e.to_string())
+    crate::players::clear(&path, &met_uids()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_players(uids: Vec<u32>) -> Result<(), String> {
+    let path = crate::players_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
+    crate::players::remove(&path, &uids, &met_uids()).map_err(|e| e.to_string())
+}
+
+/// Those in the co-op history.
+fn met_uids() -> std::collections::BTreeSet<u32> {
+    crate::coop_path()
+        .map(|path| crate::coop::listing(&path, chrono::Utc::now().timestamp()).0)
+        .unwrap_or_default()
+        .iter()
+        .map(|v| v.player.uid)
+        .collect()
 }
 
 #[tauri::command]
@@ -6496,6 +6546,7 @@ pub fn run(
             remove_coop,
             get_blacklist,
             clear_players,
+            remove_players,
             hide_player,
             restore_player,
             get_home_static,

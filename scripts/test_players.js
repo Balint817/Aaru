@@ -51,6 +51,14 @@ assert.ok(Players.birthdayWithin([1, 2], { bornFromMonth: '12', bornFromDay: '25
 assert.ok(!Players.birthdayWithin(march, { bornFromMonth: '12', bornToMonth: '1' }));
 assert.ok(Players.birthdayWithin(undefined, {}) && !Players.birthdayWithin(undefined, { bornToMonth: '5' }));
 assert.deepStrictEqual(Players.paged([1, 2, 3, 4, 5], 9, 2), { items: [5], page: 3, pages: 3 });
+// Older ones are shown only when asked for; a looked-up profile counts as seen.
+const old = [player(700000006, 'Gone', { listed_at: now - 9000, met: { visits: 1 } }), player(700000007, 'Past', { listed_at: now - 9000 }),
+  player(700000008, 'Looked', { listed_at: null, viewed_at: now - 10, profile: {} })];
+const aged = f => Players.filter(old, { sort: 'name', ...f }, now).map(p => p.name);
+assert.deepStrictEqual(aged({}), ['Looked']);
+assert.deepStrictEqual(aged({ age: 'old' }), ['Gone', 'Past']);
+assert.deepStrictEqual(aged({ age: 'all', met: 'no', friends: 'no' }), ['Looked', 'Past']);
+assert.deepStrictEqual(aged({ age: 'all', profile: 'yes' }), ['Looked']);
 // The co-op history is searched by player and by character, and pings are graded.
 const Coop = require('../ui/coop.js');
 // Those without a name are kept, not shown.
@@ -60,6 +68,16 @@ assert.strictEqual(Coop.filter([nameless], '5').length, 0);
 const visitors = [{ player: { uid: 7, name: 'Alt', signature: '' }, characters: [{ name: 'Zhongli' }], showcase: [] }];
 assert.strictEqual(Coop.filter(visitors, 'zhong').length, 1);
 assert.strictEqual(Coop.filter(visitors, 'skirk').length, 0);
+const pair = [{ player: { uid: 1, name: 'B', friend: true, ar: 60, psn: 'x' }, visits: 3, last_seen: now, first_seen: 1, characters: [], showcase: [] },
+  { player: { uid: 2, name: 'A', ar: 40 }, visits: 1, last_seen: now - 700000, first_seen: 2, characters: [], showcase: [] }];
+const uids = (f, q = '') => Coop.filter(pair, q, () => true, f, { 1: 5 }, now).map(v => v.player.uid);
+assert.deepStrictEqual(uids({}), [1, 2]);
+assert.deepStrictEqual(uids({ sort: 'name' }), [2, 1]);
+assert.deepStrictEqual(uids({ friends: 'no' }), [2]);
+assert.deepStrictEqual(uids({ last: 'older' }), [2]);
+assert.deepStrictEqual(uids({ here: true, account: true, visitsMin: '2' }), [1]);
+assert.deepStrictEqual(uids({ arMax: '50' }), [2]);
+assert.deepStrictEqual(uids({}, 'x'), [1]);
 assert.strictEqual(Coop.pingClass(5), 'good');
 assert.strictEqual(Coop.pingClass(300), 'bad');
 console.log('players: ok');

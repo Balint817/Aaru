@@ -14,7 +14,8 @@ const Players = (() => {
   // After this long, someone from the co-op list is likely gone: they are kept, but not shown until
   // the game tells of them again.  Friends stay, as the game says whether they are online.
   const STALE_SECS = 3600;
-  const isStale = (player, now) => !player.friend && !(player.listed_at && now - player.listed_at <= STALE_SECS);
+  const lastSeen = player => Math.max(player.listed_at || 0, player.viewed_at || 0);
+  const isStale = (player, now) => !player.friend && !(lastSeen(player) && now - lastSeen(player) <= STALE_SECS);
 
   // Month and day, from and to, either end open.  A range may run over the new year.
   function birthdayWithin(birthday, f) {
@@ -35,7 +36,11 @@ const Players = (() => {
   }
 
   function matches(player, f, now) {
-    if (isStale(player, now) || !birthdayWithin(player.birthday, f)) return false;
+    // `age`: those of the last hour unless asked for all, or for only the older ones.
+    if (f.age !== 'all' && isStale(player, now) !== (f.age === 'old')) return false;
+    if (!birthdayWithin(player.birthday, f)) return false;
+    if (f.met && Boolean(player.met) !== (f.met === 'yes')) return false;
+    if (f.profile && Boolean(player.profile) !== (f.profile === 'yes')) return false;
     const q = String(f.q || '').trim().toLowerCase();
     if (q && !`${player.name}\n${player.nickname || ''}\n${player.signature}\n${player.uid}\n${player.psn || ''}\n${player.gamertag || ''}`.toLowerCase().includes(q)) return false;
     const within = (value, min, max) => {
@@ -63,7 +68,7 @@ const Players = (() => {
   function filter(players, f, now) {
     const value = {
       name: p => p.name.toLowerCase(), uid: p => p.uid, ar: p => p.ar, wl: p => p.wl, active: p => p.active_at || 0,
-    }[f.sort] || (p => p.listed_at || 0);
+    }[f.sort] || lastSeen;
     // Names and UIDs go up, everything else down, unless turned round.
     const way = ((f.sort === 'name' || f.sort === 'uid') ? 1 : -1) * (f.reverse ? -1 : 1);
     return players
@@ -79,7 +84,7 @@ const Players = (() => {
   const isBirthday = (player, date) => !!player.birthday
     && player.birthday[0] === date.getMonth() + 1 && player.birthday[1] === date.getDate();
 
-  return { PLATFORMS, filter, matches, status, isBirthday, isStale, birthdayWithin, paged };
+  return { PLATFORMS, filter, matches, status, isBirthday, isStale, lastSeen, birthdayWithin, paged };
 })();
 
 if (typeof module !== 'undefined') module.exports = Players;
@@ -110,7 +115,7 @@ function birthdayFilterHtml(f, set) {
 const PLAYERS_DEFAULTS = {
   q: '', uidFrom: '', uidTo: '', arMin: '', arMax: '', wlMin: '', wlMax: '', seen: '', join: '', world: '',
   platform: '', signature: '', character: '', friends: '', online: false, showcase: '', notBlocked: false,
-  sort: 'seen', reverse: false, account: false, ...BORN_DEFAULTS,
+  sort: 'seen', reverse: false, account: false, age: '', met: '', profile: '', ...BORN_DEFAULTS,
 };
 // The block lists opened on the page, by UID of whose they are.
 const playersBlocked = {};
@@ -120,9 +125,33 @@ let playersPage = 1;
 let playersClearAsked = false;
 let playersHiddenOpen = false;
 
+let playersRemoveAsked = null;
+
+// Removing is asked for twice.  What is removed is what was there at the first click.
+function playersAskRemove(key, uids) {
+  if (playersRemoveAsked?.key !== key) {
+    playersRemoveAsked = { key, uids };
+    renderPlayersList();
+    return;
+  }
+  const chosen = playersRemoveAsked.uids;
+  playersRemoveAsked = null;
+  invoke('remove_players', { uids: chosen }).then(() => loadPageData('players', true));
+}
+
+const playersRemoveOne = uid => playersAskRemove(String(uid), [uid]);
+const playersRemoveFound = () => playersAskRemove('found',
+  Players.filter(playersData.players, playersFilter, Math.floor(Date.now() / 1000)).map(p => p.uid));
+
+function playersRemoveButton(key, call, text) {
+  const asked = playersRemoveAsked?.key === key;
+  return `<button class="btn btn-sm ${asked ? 'btn-danger' : 'btn-ghost'}" onclick="${call}">${asked ? '<span>Точно удалить?</span>' : text}</button>`;
+}
+
 function playersSet(key, value) {
   playersFilter[key] = value;
   playersPage = 1;
+  playersRemoveAsked = null;
   renderPlayersList();
 }
 
@@ -191,10 +220,34 @@ const playersXuidOpen = new Set();
 function playersShowXuid(uid) {
   if (!playersXuidOpen.delete(uid)) playersXuidOpen.add(uid);
   renderPlayersList();
+  if (typeof renderCoopList === 'function') renderCoopList();
+}
+
+// The console accounts, on both tabs.  The account number is shown once the gamertag is clicked,
+// and copied when clicked itself.
+function accountHtml(player) {
+  const psn = player.psn ? `<span class="pill"><span translate="no">PSN: ${esc(player.psn)}</span></span>` : '';
+  if (!player.gamertag) return psn;
+  const open = playersXuidOpen.has(player.uid);
+  let xbox = `<button class="pill pl-blocked-toggle" aria-expanded="${open}"${player.xuid ? ` onclick="playersShowXuid(${player.uid})"` : ' disabled'}><span translate="no">Xbox: ${esc(player.gamertag)}</span>${player.xuid ? (open ? ' ▴' : ' ▾') : ''}</button>`;
+  if (open && player.xuid) xbox += `<button class="pill pl-blocked-uid" onclick="playersCopyXuid(${player.uid})"><span class="pl-uid" translate="no">${esc(player.xuid)}</span></button>`;
+  return psn + xbox;
+}
+
+// What an opened profile told, on both tabs.
+function profileChips(p) {
+  const chips = [`<span>достижения:</span> ${p.achievements}`];
+  if (p.abyss) chips.push(`<span>Бездна:</span> ${p.abyss[0]}-${p.abyss[1]}${p.abyss_stars ? ` · ${p.abyss_stars} ★` : ''}`);
+  if (p.theater_act) chips.push(`<span>Театр, акт:</span> ${p.theater_act}${p.stella ? ` · <span>звёзды:</span> ${p.stella}` : ''}${p.arcana ? ` · <span>аркана:</span> ${p.arcana}` : ''}`);
+  if (p.stygian) chips.push(`<span>Натиск, сложность:</span> ${p.stygian[0]} · ${p.stygian[1]} <span>с</span>`);
+  chips.push(`<span>макс. дружба:</span> ${p.max_friendships}`);
+  if (!p.details_shown) chips.push(`<span class="pl-warn">${p.constellations_shown ? 'скрыто всё, кроме созвездий' : 'детали персонажей скрыты'}</span>`);
+  return chips;
 }
 
 async function playersCopyXuid(uid) {
-  const text = playersData.players.find(p => p.uid === uid)?.xuid;
+  const text = (playersData?.players.find(p => p.uid === uid)?.xuid)
+    || (typeof coopData !== 'undefined' && coopData?.visitors.find(v => v.player.uid === uid)?.player.xuid);
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
@@ -241,16 +294,10 @@ function playerRowHtml(player, now) {
   if (player.join === 1) chips.push('<span>вход свободный</span>');
   if (player.join === 2) chips.push('<span>вход по запросу</span>');
   if (player.in_world) chips.push(`<span>в мире:</span> ${player.in_world}`);
-  if (player.psn) chips.push(`<span translate="no">PSN: ${esc(player.psn)}</span>`);
   if (player.platform) chips.push(`<span>${Players.PLATFORMS[player.platform] || 'другая платформа'}</span>`);
   if (player.blocks_you) chips.push('<span class="pl-warn">вы в чёрном списке</span>');
-  // The account number is shown once the gamertag is clicked, and copied when clicked itself.
-  const open = playersXuidOpen.has(player.uid);
-  let xbox = '';
-  if (player.gamertag) {
-    xbox = `<button class="pill pl-blocked-toggle" aria-expanded="${open}"${player.xuid ? ` onclick="playersShowXuid(${player.uid})"` : ' disabled'}><span translate="no">Xbox: ${esc(player.gamertag)}</span>${player.xuid ? (open ? ' ▴' : ' ▾') : ''}</button>`;
-    if (open && player.xuid) xbox += `<button class="pill pl-blocked-uid" onclick="playersCopyXuid(${player.uid})"><span class="pl-uid" translate="no">${esc(player.xuid)}</span></button>`;
-  }
+  if (player.met) chips.push(`<span>встреч:</span> ${player.met.visits}`);
+  if (player.profile) chips.push(...profileChips(player.profile));
   const blocked = player.blocked
     ? `<button class="pill pl-blocked-toggle" aria-expanded="${!!playersBlocked[player.uid]}" onclick="playersShowBlocked(${player.uid})"><span>в чёрном списке игрока:</span> ${player.blocked} ${playersBlocked[player.uid] ? '▴' : '▾'}</button>`
     : '';
@@ -262,15 +309,18 @@ function playerRowHtml(player, now) {
     <div class="home-main">
       <div class="pl-line"><strong translate="no">${esc(player.name)}</strong>${player.nickname ? `<span class="sub" translate="no">(${esc(player.nickname)})</span>` : ''}<span class="pl-uid">${player.uid}</span><span class="sub">AR ${player.ar} · WL ${player.wl}</span></div>
       ${player.signature ? `<div class="sub" translate="no">${esc(player.signature)}</div>` : ''}
-      <div class="pl-chips">${chips.map(c => `<span class="pill">${c}</span>`).join('')}${xbox}${blocked}</div>
+      <div class="pl-chips">${chips.map(c => `<span class="pill">${c}</span>`).join('')}${accountHtml(player)}${blocked}</div>
       ${playerBlockedHtml(player)}
       ${showcase ? `<div class="sub pl-showcase"><span>Витрина:</span> ${showcase}</div>` : ''}
     </div>
     ${card ? image(card, 'pl-card') : ''}
     <div class="pl-side">
       ${player.listed_at ? `<div class="sub">${playersAgo(player.listed_at, now)}</div>` : ''}
+      ${player.viewed_at ? `<div class="sub"><span>профиль открыт:</span> ${playersAgo(player.viewed_at, now)}</div>` : ''}
       ${player.active_at ? `<div class="sub"><span>был в сети:</span> ${playersAgo(player.active_at, now)}</div>` : ''}
       <button class="btn btn-sm btn-primary" onclick="playersCopy(${player.uid})">Копировать UID</button>
+      ${player.met ? `<button class="btn btn-sm btn-ghost" onclick="coopShow(${player.uid})">Показать в коопе</button>` : ''}
+      ${playersRemoveButton(String(player.uid), `playersRemoveOne(${player.uid})`, '<span>Удалить</span>')}
       <div class="pl-hide">
         <button class="btn btn-sm btn-ghost" onclick="playersHide(${player.uid}, 10)">Скрыть на 10 минут</button>
         <button class="btn btn-sm btn-ghost" onclick="playersHide(${player.uid}, null)">Скрыть навсегда</button>
@@ -300,12 +350,15 @@ function renderPlayersList() {
   const stale = all.filter(p => Players.isStale(p, now)).length;
   const shown = Players.paged(found, playersPage, PLAYERS_PAGE_SIZE);
   playersPage = shown.page;
+  // With any filter set, all that it finds can be removed at once.
+  const filtering = Object.keys(PLAYERS_DEFAULTS).some(k => k !== 'sort' && k !== 'reverse' && String(playersFilter[k]) !== String(PLAYERS_DEFAULTS[k]));
   const empty = all.length
     ? 'Никто не подходит под фильтры.'
     : 'Пока никого. Откройте в игре список совместной игры или друзей при запущенном захвате.';
   root.innerHTML = `
     ${playersHiddenHtml(now)}
-    <div class="kicker"><span><span>Найдено</span> ${found.length} / ${all.length - stale}</span>${stale ? ` · <span>скрыто давно не виденных:</span> ${stale}` : ''}</div>
+    <div class="kicker"><span><span><span>Найдено</span> ${found.length} / ${playersFilter.age ? all.length : all.length - stale}</span>${stale && !playersFilter.age ? ` · <span>скрыто давно не виденных:</span> ${stale}` : ''}</span></div>
+    ${filtering && found.length ? `<div class="pl-line">${playersRemoveButton('found', 'playersRemoveFound()', `<span>Удалить найденных:</span> ${found.length}`)}</div>` : ''}
     ${pagerHtml(shown, 'playersGo')}
     ${shown.items.map(p => playerRowHtml(p, now)).join('') || `<div class="card"><div class="sub">${empty}</div></div>`}
     ${pagerHtml(shown, 'playersGo')}`;
@@ -327,7 +380,7 @@ function renderPlayers() {
   root.innerHTML = `
     <div class="page-head">
       <div><div class="h1">Игроки</div>
-      <div class="sub">Игроки из списка совместной игры, поиска по UID и друзья. Список растёт с каждым открытием; не найденные по UID убираются из него.</div></div>
+      <div class="sub">Игроки из списка совместной игры, поиска по UID, открытых профилей и друзья. Список растёт с каждым открытием.</div></div>
       <button class="btn btn-sm ${playersClearAsked ? 'btn-danger' : 'btn-ghost'}" onclick="playersClear()">${playersClearAsked ? 'Точно очистить?' : 'Очистить список'}</button>
     </div>
     <div class="card home-block">
@@ -336,7 +389,10 @@ function renderPlayers() {
         ${input('uidFrom', 'UID от', 110)} ${input('uidTo', 'UID до', 110)}
         ${input('arMin', 'AR от', 60)} ${input('arMax', 'AR до', 60)}
         ${input('wlMin', 'WL от', 50)} ${input('wlMax', 'WL до', 50)}
-        ${select('seen', 'В списке', [['', 'за час'], [10, 'за 10 минут']])}
+        ${select('age', 'Показывать', [['', 'замеченных за час'], ['all', 'всех'], ['old', 'только давних']])}
+        ${select('seen', 'В списке', [['', 'неважно'], [10, 'за 10 минут']])}
+        ${select('met', 'Были в мире', [['', 'неважно'], ['yes', 'были'], ['no', 'не были']])}
+        ${select('profile', 'Профиль', [['', 'неважно'], ['yes', 'открывался'], ['no', 'не открывался']])}
         ${select('join', 'Вход в мир', [['', 'любой'], [1, 'свободный'], [2, 'по запросу']])}
         ${select('world', 'Гости в мире', [['', 'неважно'], ['alone', 'нет гостей'], ['guests', 'есть гости']])}
         ${select('platform', 'Платформа', [['', 'любая'], ['3', 'ПК'], ['2', 'Android'], ['1', 'iOS'], ['other', 'другая']])}
