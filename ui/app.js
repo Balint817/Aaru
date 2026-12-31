@@ -517,7 +517,9 @@ async function loadPageData(id, force = false) {
     renderHome();
   } else if (id === 'players') {
     const fresh = await invoke('get_players');
-    const h = hashData(fresh);
+    // Someone passing the hour changes what is shown, though the data stays as it was.
+    const now = Date.now() / 1000;
+    const h = hashData([fresh, fresh.players.filter(p => Players.isStale(p, now)).length]);
     if (!force && h === lastJson.players) return;
     lastJson.players = h;
     playersData = fresh;

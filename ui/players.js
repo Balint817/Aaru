@@ -11,7 +11,31 @@ const Players = (() => {
     return player.online ? 'online' : 'offline';
   };
 
+  // After this long, someone from the co-op list is likely gone: they are kept, but not shown until
+  // the game tells of them again.  Friends stay, as the game says whether they are online.
+  const STALE_SECS = 3600;
+  const isStale = (player, now) => !player.friend && !(player.listed_at && now - player.listed_at <= STALE_SECS);
+
+  // Month and day, from and to, either end open.  A range may run over the new year.
+  function birthdayWithin(birthday, f) {
+    const fromMonth = num(f.bornFromMonth);
+    const toMonth = num(f.bornToMonth);
+    if (!fromMonth && !toMonth) return true;
+    if (!birthday) return false;
+    const day = birthday[0] * 100 + birthday[1];
+    const from = fromMonth ? fromMonth * 100 + (num(f.bornFromDay) || 1) : 101;
+    const to = toMonth ? toMonth * 100 + (num(f.bornToDay) || 31) : 1231;
+    return from <= to ? day >= from && day <= to : day >= from || day <= to;
+  }
+
+  function paged(list, page, size) {
+    const pages = Math.max(1, Math.ceil(list.length / size));
+    const at = Math.min(Math.max(1, page), pages);
+    return { items: list.slice((at - 1) * size, at * size), page: at, pages };
+  }
+
   function matches(player, f, now) {
+    if (isStale(player, now) || !birthdayWithin(player.birthday, f)) return false;
     const q = String(f.q || '').trim().toLowerCase();
     if (q && !`${player.name}\n${player.nickname || ''}\n${player.signature}\n${player.uid}`.toLowerCase().includes(q)) return false;
     const within = (value, min, max) => {
@@ -54,42 +78,63 @@ const Players = (() => {
   const isBirthday = (player, date) => !!player.birthday
     && player.birthday[0] === date.getMonth() + 1 && player.birthday[1] === date.getDate();
 
-  return { PLATFORMS, filter, matches, status, isBirthday };
+  return { PLATFORMS, filter, matches, status, isBirthday, isStale, birthdayWithin, paged };
 })();
 
 if (typeof module !== 'undefined') module.exports = Players;
 
 // ==================== PAGE ====================
 
-const PLAYERS_PAGE_SIZE = 100;
+const PLAYERS_PAGE_SIZE = 20;
+const BORN_DEFAULTS = { bornFromMonth: '', bornFromDay: '', bornToMonth: '', bornToDay: '' };
+
+function pagerHtml({ page, pages }, go) {
+  if (pages <= 1) return '';
+  const button = (to, text, off) => `<button class="btn btn-sm btn-ghost" onclick="${go}(${to})"${off ? ' disabled' : ''}>${text}</button>`;
+  return `<div class="pl-pager">${button(1, '«', page === 1)}${button(page - 1, '‹', page === 1)}
+    <span class="sub"><span>Стр.</span> ${page} / ${pages}</span>
+    ${button(page + 1, '›', page === pages)}${button(pages, '»', page === pages)}</div>`;
+}
+
+// `set(key, value)` is the name of the function of the page that takes a filter over.
+function birthdayFilterHtml(f, set) {
+  const lang = window.AaruI18n?.lang === 'en' ? 'en-GB' : 'ru-RU';
+  const months = Array.from({ length: 12 }, (_, i) => new Date(2000, i, 1).toLocaleDateString(lang, { month: 'short' }));
+  const end = (label, month, day) => `<label class="home-rate">${label}
+    <input type="number" min="1" max="31" style="width:52px;" value="${esc(f[day])}" oninput="${set}('${day}', this.value)">
+    <select onchange="${set}('${month}', this.value)"><option value="">—</option>${months.map((name, i) =>
+      `<option value="${i + 1}"${String(f[month]) === String(i + 1) ? ' selected' : ''} translate="no">${name}</option>`).join('')}</select></label>`;
+  return end('ДР от', 'bornFromMonth', 'bornFromDay') + end('ДР до', 'bornToMonth', 'bornToDay');
+}
 const PLAYERS_DEFAULTS = {
   q: '', uidFrom: '', uidTo: '', arMin: '', arMax: '', wlMin: '', wlMax: '', seen: '', join: '', world: '',
   platform: '', signature: '', character: '', friends: '', online: false, showcase: '', notBlocked: false,
-  sort: 'seen', reverse: false,
+  sort: 'seen', reverse: false, ...BORN_DEFAULTS,
 };
 // The block lists opened on the page, by UID of whose they are.
 const playersBlocked = {};
 let playersData = null;
 let playersFilter = { ...PLAYERS_DEFAULTS };
-let playersLimit = PLAYERS_PAGE_SIZE;
+let playersPage = 1;
 let playersClearAsked = false;
 let playersHiddenOpen = false;
 
 function playersSet(key, value) {
   playersFilter[key] = value;
-  playersLimit = PLAYERS_PAGE_SIZE;
+  playersPage = 1;
   renderPlayersList();
 }
 
 function playersReset() {
   playersFilter = { ...PLAYERS_DEFAULTS };
-  playersLimit = PLAYERS_PAGE_SIZE;
+  playersPage = 1;
   renderPlayers();
 }
 
-function playersMore() {
-  playersLimit += PLAYERS_PAGE_SIZE;
+function playersGo(page) {
+  playersPage = page;
   renderPlayersList();
+  document.getElementById('playersList')?.scrollIntoView({ block: 'start' });
 }
 
 async function playersClear() {
@@ -225,14 +270,18 @@ function renderPlayersList() {
   const now = Math.floor(Date.now() / 1000);
   const all = playersData.players;
   const found = Players.filter(all, playersFilter, now);
+  const stale = all.filter(p => Players.isStale(p, now)).length;
+  const shown = Players.paged(found, playersPage, PLAYERS_PAGE_SIZE);
+  playersPage = shown.page;
   const empty = all.length
     ? 'Никто не подходит под фильтры.'
     : 'Пока никого. Откройте в игре список совместной игры или друзей при запущенном захвате.';
   root.innerHTML = `
     ${playersHiddenHtml(now)}
-    <div class="kicker"><span><span>Найдено</span> ${found.length} / ${all.length}</span></div>
-    ${found.slice(0, playersLimit).map(p => playerRowHtml(p, now)).join('') || `<div class="card"><div class="sub">${empty}</div></div>`}
-    ${found.length > playersLimit ? '<button class="btn" onclick="playersMore()">Показать ещё</button>' : ''}`;
+    <div class="kicker"><span><span>Найдено</span> ${found.length} / ${all.length - stale}</span>${stale ? ` · <span>скрыто давно не виденных:</span> ${stale}` : ''}</div>
+    ${pagerHtml(shown, 'playersGo')}
+    ${shown.items.map(p => playerRowHtml(p, now)).join('') || `<div class="card"><div class="sub">${empty}</div></div>`}
+    ${pagerHtml(shown, 'playersGo')}`;
 }
 
 function renderPlayers() {
@@ -260,7 +309,7 @@ function renderPlayers() {
         ${input('uidFrom', 'UID от', 110)} ${input('uidTo', 'UID до', 110)}
         ${input('arMin', 'AR от', 60)} ${input('arMax', 'AR до', 60)}
         ${input('wlMin', 'WL от', 50)} ${input('wlMax', 'WL до', 50)}
-        ${select('seen', 'В списке', [['', 'когда угодно'], [10, 'за 10 минут'], [60, 'за час'], [1440, 'за сутки']])}
+        ${select('seen', 'В списке', [['', 'за час'], [10, 'за 10 минут']])}
         ${select('join', 'Вход в мир', [['', 'любой'], [1, 'свободный'], [2, 'по запросу']])}
         ${select('world', 'Гости в мире', [['', 'неважно'], ['alone', 'нет гостей'], ['guests', 'есть гости']])}
         ${select('platform', 'Платформа', [['', 'любая'], ['3', 'ПК'], ['2', 'Android'], ['1', 'iOS'], ['other', 'другая']])}
@@ -268,6 +317,7 @@ function renderPlayers() {
         ${select('character', 'Персонаж на аватарке', [['', 'любой'], ...characters])}
         ${select('friends', 'Друзья', [['', 'неважно'], ['yes', 'только друзья'], ['no', 'без друзей']])}
         ${select('showcase', 'Персонаж в витрине друга', [['', 'любой'], ...shown])}
+        ${birthdayFilterHtml(f, 'playersSet')}
         ${homeCheck(!!f.online, `playersSet('online', ${!f.online});renderPlayers()`, 'Только друзья в сети')}
         ${homeCheck(!!f.notBlocked, `playersSet('notBlocked', ${!f.notBlocked});renderPlayers()`, 'Без тех, кто вас заблокировал')}
       </div>

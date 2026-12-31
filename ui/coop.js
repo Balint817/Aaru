@@ -1,10 +1,10 @@
 // Those met in co-op: the characters they brought, what their profiles told, and their pings.
 // The first part only works on the data (scripts/test_players.js runs it), the rest draws the page.
 const Coop = (() => {
-  function filter(visitors, q) {
+  // `born` is the test of a birthday against the range asked for.
+  function filter(visitors, q, born = () => true) {
     const needle = String(q || '').trim().toLowerCase();
-    if (!needle) return visitors;
-    return visitors.filter(v => [v.player.name, v.player.uid, v.player.signature,
+    return visitors.filter(v => born(v.profile?.birthday) && [v.player.name, v.player.uid, v.player.signature,
       ...v.characters.map(c => c.name), ...v.showcase.map(c => c.name)].join('\n').toLowerCase().includes(needle));
   }
   const pingClass = ms => (ms < 80 ? 'good' : ms < 180 ? 'fair' : 'bad');
@@ -15,6 +15,22 @@ if (typeof module !== 'undefined') module.exports = Coop;
 
 let coopData = null;
 let coopQuery = '';
+let coopPage = 1;
+const COOP_PAGE_SIZE = 10;
+const coopBorn = { bornFromMonth: '', bornFromDay: '', bornToMonth: '', bornToDay: '' };
+
+function coopSet(key, value) {
+  if (key === 'q') coopQuery = value;
+  else coopBorn[key] = value;
+  coopPage = 1;
+  renderCoopList();
+}
+
+function coopGo(page) {
+  coopPage = page;
+  renderCoopList();
+  document.getElementById('coopList')?.scrollIntoView({ block: 'start' });
+}
 let coopClearAsked = false;
 const coopOpen = new Set();
 
@@ -116,12 +132,16 @@ function renderCoopList() {
   const root = document.getElementById('coopList');
   if (!root || !coopData) return;
   const now = Math.floor(Date.now() / 1000);
-  const found = Coop.filter(coopData.visitors, coopQuery);
+  const found = Coop.filter(coopData.visitors, coopQuery, birthday => Players.birthdayWithin(birthday, coopBorn));
+  const shown = Players.paged(found, coopPage, COOP_PAGE_SIZE);
+  coopPage = shown.page;
   const empty = coopData.visitors.length
     ? 'Никто не подходит под фильтры.'
     : 'Пока никого. Записи появятся, когда в мире окажется другой игрок при запущенном захвате.';
-  root.innerHTML = found.map(v => coopVisitorHtml(v, coopData.pings, now)).join('')
-    || `<div class="card"><div class="sub">${empty}</div></div>`;
+  root.innerHTML = `
+    ${pagerHtml(shown, 'coopGo')}
+    ${shown.items.map(v => coopVisitorHtml(v, coopData.pings, now)).join('') || `<div class="card"><div class="sub">${empty}</div></div>`}
+    ${pagerHtml(shown, 'coopGo')}`;
 }
 
 function renderCoop() {
@@ -133,8 +153,9 @@ function renderCoop() {
       <div class="sub">Все, кто был с вами в одном мире: их персонажи, данные профиля и пинг.</div></div>
       <button class="btn btn-sm ${coopClearAsked ? 'btn-danger' : 'btn-ghost'}" onclick="coopClear()">${coopClearAsked ? 'Точно очистить?' : 'Очистить историю'}</button>
     </div>
-    <div class="card home-block"><label class="home-rate">Игрок, UID или персонаж
-      <input type="text" style="width:220px;" value="${esc(coopQuery)}" oninput="coopQuery=this.value;renderCoopList()"></label></div>
+    <div class="card home-block"><div class="home-options"><label class="home-rate">Игрок, UID или персонаж
+      <input type="text" style="width:220px;" value="${esc(coopQuery)}" oninput="coopSet('q', this.value)"></label>
+      ${birthdayFilterHtml(coopBorn, 'coopSet')}</div></div>
     <div id="coopList"></div>`;
   renderCoopList();
 }

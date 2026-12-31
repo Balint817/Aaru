@@ -11,11 +11,14 @@ const all = [
 ];
 const names = f => Players.filter(all, { sort: 'name', ...f }, now).map(p => p.name);
 
+// Zed was last listed over an hour ago, so is kept but not shown.
+assert.deepStrictEqual(names({}), ['kirkirch', 'Solrey']);
+all[0].listed_at = now - 3000;
 assert.deepStrictEqual(names({}), ['kirkirch', 'Solrey', 'Zed']);
 assert.deepStrictEqual(names({ q: 'HU TAO' }), ['Solrey']);
 assert.deepStrictEqual(names({ arMax: '50' }), ['Zed']);
 assert.deepStrictEqual(names({ uidFrom: '700000002', uidTo: '700000002' }), ['kirkirch']);
-assert.deepStrictEqual(names({ seen: '60' }), ['kirkirch', 'Solrey']);
+assert.deepStrictEqual(names({ seen: '10' }), ['kirkirch', 'Solrey']);
 assert.deepStrictEqual(names({ join: '1' }), ['kirkirch']);
 assert.deepStrictEqual(names({ world: 'guests' }), ['kirkirch']);
 assert.deepStrictEqual(names({ platform: 'other' }), ['Zed']);
@@ -40,6 +43,14 @@ assert.deepStrictEqual(among({ friends: 'yes', sort: 'active' }), ['Van', 'Old']
 const born = { birthday: [3, 26] };
 assert.ok(Players.isBirthday(born, new Date(2027, 2, 26)));
 assert.ok(!Players.isBirthday(born, new Date(2027, 2, 27)) && !Players.isBirthday({}, new Date(2027, 2, 26)));
+// Birthday ranges may be open at either end, or run over the new year.
+const march = [3, 26];
+assert.ok(Players.birthdayWithin(march, { bornFromMonth: '3', bornToMonth: '3' }));
+assert.ok(!Players.birthdayWithin(march, { bornFromMonth: '3', bornFromDay: '27' }));
+assert.ok(Players.birthdayWithin([1, 2], { bornFromMonth: '12', bornFromDay: '25', bornToMonth: '1', bornToDay: '5' }));
+assert.ok(!Players.birthdayWithin(march, { bornFromMonth: '12', bornToMonth: '1' }));
+assert.ok(Players.birthdayWithin(undefined, {}) && !Players.birthdayWithin(undefined, { bornToMonth: '5' }));
+assert.deepStrictEqual(Players.paged([1, 2, 3, 4, 5], 9, 2), { items: [5], page: 3, pages: 3 });
 // The co-op history is searched by player and by character, and pings are graded.
 const Coop = require('../ui/coop.js');
 const visitors = [{ player: { uid: 7, name: 'Alt', signature: '' }, characters: [{ name: 'Zhongli' }], showcase: [] }];

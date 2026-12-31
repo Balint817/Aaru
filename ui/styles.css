@@ -2865,6 +2865,9 @@ button.pl-blocked-toggle, button.pl-blocked-uid { cursor: pointer; border: 1px s
   .pl-side { flex-direction: row; flex-wrap: wrap; align-items: center; width: 100%; }
 }
 
+.pl-pager { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 8px 0; }
+.pl-pager .sub { margin: 0 6px; }
+.pl-pager button:disabled { opacity: .35; cursor: default; }
 .co-card { margin-bottom: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .co-head { display: flex; align-items: center; gap: 14px; }
 .co-head .home-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }

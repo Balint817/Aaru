@@ -12,6 +12,10 @@
 (() => {
   'use strict';
   const DICT = {
+ "скрыто давно не виденных:": "not seen for over an hour, hidden:",
+ "ДР от": "Birthday from",
+ "ДР до": "Birthday to",
+ "Стр.": "Page",
  "скрыто всё, кроме созвездий": "details hidden, constellations visible",
  "HP сейчас:": "HP now:",
  "Все, кто был с вами в одном мире: их персонажи, данные профиля и пинг.": "Everyone who has shared a world with you: their characters, profile details and ping.",
