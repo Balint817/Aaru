@@ -3740,6 +3740,102 @@ fn debug_mark(backend: tauri::State<'_, Arc<Backend>>, label: String) {
     }
 }
 
+/// The players known of, with their pictures.
+#[tauri::command]
+fn get_players(backend: tauri::State<'_, Arc<Backend>>) -> serde_json::Value {
+    static ART: std::sync::LazyLock<serde_json::Value> =
+        std::sync::LazyLock::new(|| serde_json::from_str(include_str!("data/players_art.json")).unwrap_or_default());
+    let russian = is_russian(&backend);
+    let own = shown_uid(&backend);
+    let (mut players, hidden) = crate::players_path()
+        .map(|path| crate::players::listing(&path, chrono::Utc::now().timestamp()))
+        .unwrap_or_default();
+    players.retain(|player| Some(player.uid) != own);
+
+    let upgrades = upgrade_store::data();
+    let live = live_data::current();
+    let mut pictures = serde_json::Map::new();
+    let mut cards = serde_json::Map::new();
+    let mut characters = serde_json::Map::new();
+    let listed: Vec<serde_json::Value> = players
+        .iter()
+        .map(|player| {
+            let picture = player.picture;
+            let icon = ART["pfps"][picture.id.to_string()].as_str().map(str::to_owned).or_else(|| {
+                character_subject(upgrades, &live, picture.avatar).map(|c| format!("{}_Circle", c.icon))
+            });
+            // The character in the picture, whichever costume it shows.
+            let base = icon.as_deref().map(|icon| {
+                let icon = icon.strip_suffix("_Circle").unwrap_or(icon);
+                icon.split_once("Costume").map_or(icon, |(base, _)| base).to_owned()
+            });
+            let mut character = 0;
+            if let Some(base) = base
+                && let Some((id, _)) = upgrades.avatars.iter().find(|(_, avatar)| avatar.icon == base)
+                && let Some(subject) = character_subject(upgrades, &live, *id)
+            {
+                character = *id;
+                characters.insert(id.to_string(), subject.name.get(russian).into());
+            }
+            if let Some(icon) = icon {
+                pictures.insert(player.uid.to_string(), icon.into());
+            }
+            if let Some(card) = ART["cards"][player.namecard.to_string()].as_str() {
+                cards.insert(player.namecard.to_string(), card.into());
+            }
+            for shown in &player.showcase {
+                if let Some(subject) = character_subject(upgrades, &live, shown.avatar) {
+                    characters.insert(shown.avatar.to_string(), subject.name.get(russian).into());
+                }
+            }
+            let mut value = serde_json::to_value(player).unwrap_or_default();
+            value["character"] = character.into();
+            value
+        })
+        .collect();
+    let hidden: Vec<serde_json::Value> = hidden
+        .into_iter()
+        .map(|(uid, hidden)| serde_json::json!({ "uid": uid, "name": hidden.name, "until": hidden.until }))
+        .collect();
+    serde_json::json!({
+        "players": listed,
+        "hidden": hidden,
+        "pictures": pictures,
+        "cards": cards,
+        "characters": characters,
+    })
+}
+
+/// Whom a player has blocked.
+#[tauri::command]
+fn get_blacklist(uid: u32) -> Vec<serde_json::Value> {
+    crate::players_path()
+        .map(|path| crate::players::blacklist(&path, uid))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(uid, name)| serde_json::json!({ "uid": uid, "name": name }))
+        .collect()
+}
+
+/// Leaves a player out of the listing for some minutes, or for good.
+#[tauri::command]
+fn hide_player(uid: u32, minutes: Option<u32>) -> Result<(), String> {
+    let path = crate::players_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
+    crate::players::hide(&path, uid, minutes, chrono::Utc::now().timestamp()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn restore_player(uid: u32) -> Result<(), String> {
+    let path = crate::players_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
+    crate::players::restore(&path, uid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clear_players() -> Result<(), String> {
+    let path = crate::players_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
+    crate::players::clear(&path).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn get_home_static() -> serde_json::Value {
     let mut data = crate::home::static_data().clone();
@@ -6217,6 +6313,11 @@ pub fn run(
             save_settings,
             set_language,
             debug_mark,
+            get_players,
+            get_blacklist,
+            clear_players,
+            hide_player,
+            restore_player,
             get_home_static,
             get_home_state,
             set_teapot_trust_ten,

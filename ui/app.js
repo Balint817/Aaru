@@ -515,6 +515,17 @@ async function loadPageData(id, force = false) {
     lastJson.home = h;
     homeState = fresh;
     renderHome();
+  } else if (id === 'players') {
+    const fresh = await invoke('get_players');
+    const h = hashData(fresh);
+    if (!force && h === lastJson.players) return;
+    lastJson.players = h;
+    playersData = fresh;
+    if (!force && isTypingInPage('players')) {
+      renderPlayersList();
+    } else {
+      renderPlayers();
+    }
   } else if (id === 'planner') {
     const fresh = await invoke('get_planner_data');
     const h = hashData(fresh);
@@ -5441,6 +5452,7 @@ function renderCmdList() {
     { label: 'Планировщик прокачки', tag: 'Раздел', fn: () => setPage('planner') },
     { label: 'Достижения', tag: 'Раздел', fn: () => setPage('achievements') },
     { label: 'Молитвы — баннеры, история и аналитика', tag: 'Раздел', fn: () => setPage('wishes') },
+    { label: 'Игроки — поиск и фильтры', tag: 'Раздел', fn: () => setPage('players') },
     { label: 'Карта и метки', tag: 'Раздел', fn: () => setPage('map') },
     { label: 'События и баннеры', tag: 'Раздел', fn: () => setPage('events') },
     { label: 'Настройки Aaru', tag: 'Раздел', fn: () => openSettings('general') },

@@ -1,0 +1,691 @@
+//! Other players: those the game has offered for co-op, those looked up by UID, and friends.
+//! Nothing is asked of the server; this only keeps what the game itself fetched.
+//!
+//! Like the teapot, the message is recognised by its make-up, not by command ids.
+//!
+//! This module only needs `std`, `serde` and `serde_json`, so that it can be tried on its own.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+/// The most players kept; past that, those listed longest ago are dropped.
+const LIMIT: usize = 20_000;
+
+/// A profile picture: newer ones have an id, older ones name a character and a costume.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Picture {
+    pub avatar: u32,
+    pub costume: u32,
+    pub id: u32,
+}
+
+/// A character a friend shows on their profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shown {
+    pub avatar: u32,
+    pub level: u32,
+    pub constellation: u32,
+}
+
+/// A player.  A number is 0 when the game did not tell it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Player {
+    pub uid: u32,
+    pub name: String,
+    pub signature: String,
+    pub ar: u32,
+    pub wl: u32,
+    /// 1: anyone may join, 2: joining has to be approved.
+    pub join: u32,
+    /// How many are in the player's world.
+    pub in_world: u32,
+    pub namecard: u32,
+    pub picture: Picture,
+    /// 1: iOS, 2: Android, 3: PC.
+    pub platform: u32,
+    /// How many the player has blocked, and whether the own account is among them.
+    pub blocked: u32,
+    pub blocks_you: bool,
+    /// When the player was last in the co-op list, or found by UID.
+    pub listed_at: Option<i64>,
+    /// The rest is only told of friends.
+    pub friend: bool,
+    pub nickname: String,
+    pub showcase: Vec<Shown>,
+    pub active_at: Option<i64>,
+    /// Whether the friend was online, and when that was last told.
+    pub online: bool,
+    pub checked_at: Option<i64>,
+}
+
+/// An entry as it came, with the UIDs the player has blocked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Entry {
+    pub player: Player,
+    pub blacklist: Vec<u32>,
+}
+
+/// Someone left out of the listing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hidden {
+    pub name: String,
+    /// `None` for good.
+    pub until: Option<i64>,
+}
+
+#[derive(Clone, Copy)]
+enum Value<'a> {
+    Number(u64),
+    Bytes(&'a [u8]),
+}
+
+type Fields<'a> = Vec<(u64, Value<'a>)>;
+
+fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte < 0x80 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn fields(bytes: &[u8]) -> Option<Fields<'_>> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    while at < bytes.len() {
+        let key = varint(bytes, &mut at)?;
+        let value = match key & 7 {
+            0 => Value::Number(varint(bytes, &mut at)?),
+            2 => {
+                let length = usize::try_from(varint(bytes, &mut at)?).ok()?;
+                let end = at.checked_add(length)?;
+                let part = bytes.get(at..end)?;
+                at = end;
+                Value::Bytes(part)
+            }
+            // Fixed-size numbers, which the list has no use for.
+            wire @ (1 | 5) => {
+                let length = if wire == 1 { 8 } else { 4 };
+                bytes.get(at..at + length)?;
+                at += length;
+                Value::Number(0)
+            }
+            _ => return None,
+        };
+        if key >> 3 == 0 {
+            return None;
+        }
+        out.push((key >> 3, value));
+    }
+    Some(out)
+}
+
+/// A number, which is 0 when it is left out.
+fn number(list: &Fields, field: u64) -> u32 {
+    list.iter()
+        .find_map(|(f, v)| match v {
+            Value::Number(n) if *f == field => u32::try_from(*n).ok(),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+fn parts<'a>(list: &Fields<'a>, field: u64) -> impl Iterator<Item = &'a [u8]> {
+    list.iter().filter_map(move |(f, v)| match v {
+        Value::Bytes(b) if *f == field => Some(*b),
+        _ => None,
+    })
+}
+
+fn packed(list: &Fields, field: u64) -> Vec<u32> {
+    let Some(bytes) = parts(list, field).next() else {
+        return Vec::new();
+    };
+    let mut at = 0;
+    let mut out = Vec::new();
+    while at < bytes.len() {
+        let Some(value) = varint(bytes, &mut at).and_then(|n| u32::try_from(n).ok()) else {
+            return Vec::new();
+        };
+        out.push(value);
+    }
+    out
+}
+
+fn text(list: &Fields, field: u64) -> String {
+    parts(list, field)
+        .next()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn is_uid(uid: u32) -> bool {
+    (100_000_000..2_000_000_000).contains(&uid)
+}
+
+fn entry(bytes: &[u8]) -> Option<Entry> {
+    let list = fields(bytes)?;
+    let picture = match parts(&list, 12).next() {
+        Some(inner) => {
+            let inner = fields(inner)?;
+            Picture {
+                avatar: number(&inner, 1),
+                costume: number(&inner, 2),
+                id: number(&inner, 3),
+            }
+        }
+        None => Picture::default(),
+    };
+    let blacklist = packed(&list, 10);
+    let player = Player {
+        uid: number(&list, 1),
+        name: text(&list, 2),
+        signature: text(&list, 11),
+        ar: number(&list, 3),
+        wl: number(&list, 7),
+        join: number(&list, 5),
+        in_world: number(&list, 6),
+        namecard: number(&list, 9),
+        picture,
+        platform: number(&list, 16),
+        blocked: u32::try_from(blacklist.len()).unwrap_or(0),
+        ..Player::default()
+    };
+    (is_uid(player.uid) && !player.name.is_empty() && (1..=60).contains(&player.ar) && player.wl <= 9)
+        .then_some(Entry { player, blacklist })
+}
+
+/// The fields of a message without its header: sequence (3) and time in milliseconds (6).
+fn body(message: &[u8]) -> Option<Fields<'_>> {
+    let mut body = fields(message)?;
+    body.retain(|(f, v)| {
+        !matches!((f, v), (3, Value::Number(_)))
+            && !matches!((f, v), (6, Value::Number(n)) if *n > u64::from(u32::MAX))
+    });
+    Some(body)
+}
+
+/// The players a message offers for co-op, if it is one that does.
+pub fn parse(message: &[u8]) -> Option<Vec<Entry>> {
+    let body = body(message)?;
+    if body.len() < 5 || body.iter().any(|(field, _)| *field != 7) {
+        return None;
+    }
+    let entries: Vec<Entry> = parts(&body, 7).map(entry).collect::<Option<_>>()?;
+    (entries.len() == body.len()).then_some(entries)
+}
+
+/// The answer to a search by UID in the co-op screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Search {
+    Found(Entry),
+    /// The player is not online, or there is no such player.
+    Missing(u32),
+}
+
+/// What the game answers when the searched player is not to be found.
+const NOT_FOUND: u64 = 140;
+
+pub fn parse_search(message: &[u8]) -> Option<Search> {
+    let all = fields(message)?;
+    // Here field 3 is also the result code, so it is told apart before the header is taken off.
+    let not_found = all.iter().any(|(f, v)| *f == 3 && matches!(v, Value::Number(NOT_FOUND)));
+    let body = body(message)?;
+    let uid = number(&body, 14);
+    let mut found = parts(&body, 9);
+    let inner = found.next()?;
+    if body.len() != 2 || found.next().is_some() || !is_uid(uid) {
+        return None;
+    }
+    if inner.is_empty() {
+        return not_found.then_some(Search::Missing(uid));
+    }
+    entry(inner).filter(|e| e.player.uid == uid).map(Search::Found)
+}
+
+fn friend(bytes: &[u8]) -> Option<Player> {
+    let list = fields(bytes)?;
+    let picture = match parts(&list, 24).next() {
+        Some(inner) => {
+            let inner = fields(inner)?;
+            Picture { avatar: number(&inner, 1), costume: number(&inner, 2), id: number(&inner, 3) }
+        }
+        None => Picture::default(),
+    };
+    let showcase = parts(&list, 22)
+        .map(|inner| {
+            let inner = fields(inner)?;
+            Some(Shown { avatar: number(&inner, 1), level: number(&inner, 2), constellation: number(&inner, 4) })
+        })
+        .collect::<Option<_>>()?;
+    let active = number(&list, 12);
+    let player = Player {
+        uid: number(&list, 1),
+        name: text(&list, 2),
+        ar: number(&list, 3),
+        wl: number(&list, 5),
+        signature: text(&list, 6),
+        namecard: number(&list, 13),
+        nickname: text(&list, 17),
+        picture,
+        platform: number(&list, 27),
+        showcase,
+        active_at: Some(i64::from(active)),
+        friend: true,
+        ..Player::default()
+    };
+    (is_uid(player.uid) && !player.name.is_empty() && (1..=60).contains(&player.ar) && player.wl <= 9 && active > 1_500_000_000)
+        .then_some(player)
+}
+
+/// The friend list, if a message is one.
+pub fn parse_friends(message: &[u8]) -> Option<Vec<Player>> {
+    let body = body(message)?;
+    if body.is_empty() || body.iter().any(|(field, _)| *field != 10) {
+        return None;
+    }
+    let friends: Vec<Player> = parts(&body, 10).map(friend).collect::<Option<_>>()?;
+    (friends.len() == body.len()).then_some(friends)
+}
+
+/// Who is online, as the friends screen keeps asking.  Such a message says so little about
+/// itself that it only counts if everyone in it is already known to be a friend.
+pub fn parse_online(message: &[u8]) -> Option<Vec<(u32, bool)>> {
+    let body = body(message)?;
+    if body.iter().any(|(field, _)| !matches!(field, 2 | 11)) {
+        return None;
+    }
+    let states: Vec<(u32, bool)> = parts(&body, 2)
+        .map(|bytes| {
+            let list = fields(bytes)?;
+            let plain = list.iter().all(|(field, _)| matches!(field, 1 | 2 | 11));
+            let (uid, online) = (number(&list, 1), number(&list, 2));
+            (plain && is_uid(uid) && online <= 1).then_some((uid, online == 1))
+        })
+        .collect::<Option<_>>()?;
+    (!states.is_empty()).then_some(states)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Book {
+    pub players: BTreeMap<u32, Player>,
+    pub hidden: BTreeMap<u32, Hidden>,
+    /// The UIDs each player has blocked, where there are any.
+    pub blacklists: BTreeMap<u32, Vec<u32>>,
+}
+
+impl Book {
+    /// Takes in a list.  `own` is the player's own UID, which is left out.
+    pub fn apply(&mut self, entries: Vec<Entry>, own: Option<u32>, now: i64) {
+        for Entry { mut player, blacklist } in entries {
+            if Some(player.uid) == own {
+                continue;
+            }
+            player.blocks_you = own.is_some_and(|own| blacklist.contains(&own));
+            player.listed_at = Some(now);
+            // What only the friend list tells is kept.
+            if let Some(old) = self.players.remove(&player.uid)
+                && old.friend
+            {
+                player.friend = true;
+                player.nickname = old.nickname;
+                player.showcase = old.showcase;
+                player.active_at = old.active_at;
+                // Only those online are offered for co-op.
+                player.online = true;
+                player.checked_at = Some(now);
+            }
+            if blacklist.is_empty() {
+                self.blacklists.remove(&player.uid);
+            } else {
+                self.blacklists.insert(player.uid, blacklist);
+            }
+            self.players.insert(player.uid, player);
+        }
+        self.trim(LIMIT);
+    }
+
+    /// Takes in the whole friend list.
+    pub fn apply_friends(&mut self, friends: Vec<Player>) {
+        for player in self.players.values_mut() {
+            player.friend = false;
+        }
+        for mut player in friends {
+            // What only the co-op list tells is kept.
+            if let Some(old) = self.players.get(&player.uid) {
+                player.join = old.join;
+                player.in_world = old.in_world;
+                player.blocked = old.blocked;
+                player.blocks_you = old.blocks_you;
+                player.listed_at = old.listed_at;
+                player.online = old.online;
+                player.checked_at = old.checked_at;
+            }
+            self.players.insert(player.uid, player);
+        }
+        // Someone no longer a friend and never listed has nothing to stay for.
+        self.players.retain(|_, player| player.friend || player.listed_at.is_some());
+        self.trim(LIMIT);
+    }
+
+    /// Takes in who is online.  Says whether the message was about friends at all.
+    pub fn apply_online(&mut self, states: &[(u32, bool)], now: i64) -> bool {
+        if !states.iter().all(|(uid, _)| self.players.get(uid).is_some_and(|p| p.friend)) {
+            return false;
+        }
+        for (uid, online) in states {
+            if let Some(player) = self.players.get_mut(uid) {
+                player.online = *online;
+                player.checked_at = Some(now);
+            }
+        }
+        true
+    }
+
+    /// Takes in the answer to a search.  One who is not found leaves the list, unless a friend.
+    pub fn apply_search(&mut self, search: Search, own: Option<u32>, now: i64) {
+        match search {
+            Search::Found(entry) => self.apply(vec![entry], own, now),
+            Search::Missing(uid) => match self.players.get_mut(&uid) {
+                Some(player) if player.friend => {
+                    player.online = false;
+                    player.checked_at = Some(now);
+                    player.listed_at = None;
+                }
+                _ => {
+                    self.players.remove(&uid);
+                    self.blacklists.remove(&uid);
+                }
+            },
+        }
+    }
+
+    /// Whom a player has blocked, with the names of those known.
+    pub fn blacklist(&self, uid: u32) -> Vec<(u32, Option<String>)> {
+        self.blacklists
+            .get(&uid)
+            .into_iter()
+            .flatten()
+            .map(|uid| (*uid, self.players.get(uid).map(|p| p.name.clone())))
+            .collect()
+    }
+
+    /// Leaves a player out of the listing for some minutes, or for good.
+    pub fn hide(&mut self, uid: u32, minutes: Option<u32>, now: i64) {
+        let name = self.players.get(&uid).map(|p| p.name.clone()).unwrap_or_default();
+        let until = minutes.map(|minutes| now + i64::from(minutes) * 60);
+        self.hidden.insert(uid, Hidden { name, until });
+    }
+
+    pub fn restore(&mut self, uid: u32) {
+        self.hidden.remove(&uid);
+    }
+
+    /// Those to list and those left out, at a time.
+    pub fn listing(&mut self, now: i64) -> (Vec<Player>, BTreeMap<u32, Hidden>) {
+        self.hidden.retain(|_, hidden| hidden.until.is_none_or(|until| until > now));
+        let players = self
+            .players
+            .values()
+            .filter(|p| !self.hidden.contains_key(&p.uid))
+            .cloned()
+            .collect();
+        (players, self.hidden.clone())
+    }
+
+    fn trim(&mut self, limit: usize) {
+        let excess = self.players.len().saturating_sub(limit);
+        if excess == 0 {
+            return;
+        }
+        let mut old: Vec<(bool, Option<i64>, u32)> =
+            self.players.values().map(|p| (p.friend, p.listed_at, p.uid)).collect();
+        old.sort_unstable();
+        for (_, _, uid) in old.into_iter().take(excess) {
+            self.players.remove(&uid);
+            self.blacklists.remove(&uid);
+        }
+    }
+}
+
+/// Reads a book as written down, also one from before only the co-op list was kept.
+pub fn read(bytes: &[u8]) -> serde_json::Result<Book> {
+    let mut book: Book = serde_json::from_slice(bytes)?;
+    book.players.retain(|_, player| player.listed_at.is_some() || player.friend);
+    Ok(book)
+}
+
+/// The book is one for the program, shared by the capture and the page.
+static BOOK: Mutex<Option<Book>> = Mutex::new(None);
+
+fn with_book<R>(path: &Path, f: impl FnOnce(&mut Book) -> R) -> R {
+    let mut guard = BOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let book = guard.get_or_insert_with(|| match std::fs::read(path) {
+        Ok(bytes) => read(&bytes).unwrap_or_else(|_| {
+            // Kept aside rather than written over.
+            let _ = std::fs::rename(path, path.with_extension("bad"));
+            Book::default()
+        }),
+        Err(_) => Book::default(),
+    });
+    f(book)
+}
+
+fn save(path: &Path, book: &Book) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let part = path.with_extension("tmp");
+    std::fs::write(&part, serde_json::to_vec(book)?)?;
+    std::fs::rename(part, path)
+}
+
+/// Changes the book and writes it down.
+fn change(path: &Path, f: impl FnOnce(&mut Book)) -> std::io::Result<()> {
+    with_book(path, |book| {
+        f(book);
+        save(path, book)
+    })
+}
+
+/// Takes in a list and writes the book down.
+pub fn record(path: &Path, entries: Vec<Entry>, own: Option<u32>, now: i64) -> std::io::Result<()> {
+    change(path, |book| book.apply(entries, own, now))
+}
+
+pub fn record_search(path: &Path, search: Search, own: Option<u32>, now: i64) -> std::io::Result<()> {
+    change(path, |book| book.apply_search(search, own, now))
+}
+
+pub fn record_friends(path: &Path, friends: Vec<Player>) -> std::io::Result<()> {
+    change(path, |book| book.apply_friends(friends))
+}
+
+pub fn record_online(path: &Path, states: &[(u32, bool)], now: i64) -> std::io::Result<()> {
+    with_book(path, |book| if book.apply_online(states, now) { save(path, book) } else { Ok(()) })
+}
+
+pub fn blacklist(path: &Path, uid: u32) -> Vec<(u32, Option<String>)> {
+    with_book(path, |book| book.blacklist(uid))
+}
+
+pub fn hide(path: &Path, uid: u32, minutes: Option<u32>, now: i64) -> std::io::Result<()> {
+    change(path, |book| book.hide(uid, minutes, now))
+}
+
+pub fn restore(path: &Path, uid: u32) -> std::io::Result<()> {
+    change(path, |book| book.restore(uid))
+}
+
+/// Forgets the players; who was left out stays left out.
+pub fn clear(path: &Path) -> std::io::Result<()> {
+    change(path, |book| {
+        book.players.clear();
+        book.blacklists.clear();
+    })
+}
+
+pub fn listing(path: &Path, now: i64) -> (Vec<Player>, BTreeMap<u32, Hidden>) {
+    with_book(path, |book| book.listing(now))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(out: &mut Vec<u8>, mut value: u64) {
+        while value >= 0x80 {
+            out.push(value as u8 | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+    }
+
+    fn num(field: u64, value: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        put(&mut out, field << 3);
+        put(&mut out, value);
+        out
+    }
+
+    fn msg(field: u64, inner: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        put(&mut out, field << 3 | 2);
+        put(&mut out, inner.len() as u64);
+        out.extend_from_slice(inner);
+        out
+    }
+
+    fn list() -> Vec<Entry> {
+        let mut blocked = Vec::new();
+        put(&mut blocked, 700_000_000);
+        let message: Vec<u8> = [num(3, 5), num(6, 1_798_714_557_062)]
+            .into_iter()
+            .chain((0..6u64).map(|i| {
+                let entry = [
+                    num(1, 700_000_000 + i),
+                    msg(2, b"name"),
+                    num(3, 58),
+                    num(5, 2),
+                    num(7, 9),
+                    num(9, 210_001),
+                    msg(10, &blocked),
+                    msg(11, b"hi"),
+                    msg(12, &num(3, 8700)),
+                    num(16, 3),
+                ];
+                msg(7, &entry.concat())
+            }))
+            .flatten()
+            .collect();
+        parse(&message).unwrap()
+    }
+
+    #[test]
+    fn the_coop_list_is_kept_without_the_own_player() {
+        let mut book = Book::default();
+        book.apply(list(), Some(700_000_000), 10);
+        assert_eq!(book.players.len(), 5);
+        let player = &book.players[&700_000_001];
+        assert_eq!((player.signature.as_str(), player.join, player.platform), ("hi", 2, 3));
+        assert_eq!((player.namecard, player.picture.id, player.listed_at), (210_001, 8700, Some(10)));
+        assert!(player.blocks_you && player.blocked == 1);
+    }
+
+    #[test]
+    fn hidden_players_come_back_when_their_time_is_up() {
+        let mut book = Book::default();
+        book.apply(list(), None, 10);
+        book.hide(700_000_001, Some(10), 100);
+        book.hide(700_000_002, None, 100);
+        // Being listed again does not undo it.
+        book.apply(list(), None, 200);
+        assert_eq!(book.listing(699).0.len(), 4);
+        let (players, hidden) = book.listing(700);
+        assert_eq!((players.len(), hidden.len()), (5, 1));
+        book.restore(700_000_002);
+        assert_eq!(book.listing(700).0.len(), 6);
+    }
+
+    #[test]
+    fn an_earlier_book_keeps_only_those_listed() {
+        let old = br#"{"players":{"1":{"uid":1,"listed_at":null,"profile":{}},"2":{"uid":2,"listed_at":5,"builds":[]}}}"#;
+        assert_eq!(read(old).unwrap().players.keys().copied().collect::<Vec<_>>(), [2]);
+    }
+
+    fn head() -> Vec<u8> {
+        [num(3, 5), num(6, 1_798_714_557_062)].concat()
+    }
+
+    fn friends() -> Vec<Player> {
+        let one = |uid: u64| {
+            let shown = [num(1, 10_000_052), num(2, 90), num(4, 3)].concat();
+            let entry = [num(1, uid), msg(2, b"friend"), num(3, 60), num(5, 9), num(12, 1_798_702_342), msg(17, b"nick"), msg(22, &shown)];
+            msg(10, &entry.concat())
+        };
+        parse_friends(&[head(), one(700_000_001), one(700_000_009)].concat()).unwrap()
+    }
+
+    #[test]
+    fn friends_and_the_coop_list_add_to_each_other() {
+        let mut book = Book::default();
+        book.apply(list(), None, 10);
+        book.apply_friends(friends());
+        assert_eq!(book.players.len(), 7);
+        book.apply(list(), None, 20);
+        let player = &book.players[&700_000_001];
+        assert!(player.friend && player.online && player.join == 2);
+        assert_eq!((player.nickname.as_str(), player.showcase[0].constellation), ("nick", 3));
+
+        let state = |uid, online| msg(2, &[num(1, uid), num(2, online)].concat());
+        let states = parse_online(&[head(), state(700_000_001, 0), state(700_000_009, 1)].concat()).unwrap();
+        assert!(book.apply_online(&states, 30));
+        assert!(!book.players[&700_000_001].online && book.players[&700_000_009].online);
+        assert!(!book.apply_online(&[(700_000_002, true)], 30));
+
+        book.apply_friends(Vec::new());
+        assert_eq!(book.players.len(), 6);
+    }
+
+    #[test]
+    fn those_not_found_by_uid_leave_the_list() {
+        let reply = |code: u64, inner: &[u8], uid| [head(), num(3, code), msg(9, inner), num(14, uid)].concat();
+        let missing = parse_search(&reply(140, &[], 700_000_002)).unwrap();
+        assert_eq!(missing, Search::Missing(700_000_002));
+        // Other failures say nothing of whether the player is there.
+        assert!(parse_search(&reply(7, &[], 700_000_002)).is_none());
+
+        let found = [num(1, 700_000_042), msg(2, b"new"), num(3, 60), num(7, 9)].concat();
+        let found = parse_search(&[head(), msg(9, &found), num(14, 700_000_042)].concat()).unwrap();
+
+        let mut book = Book::default();
+        book.apply(list(), None, 10);
+        book.apply_friends(friends());
+        assert_eq!(book.blacklist(700_000_002), [(700_000_000, Some("name".to_owned()))]);
+        book.apply_search(missing, None, 20);
+        book.apply_search(Search::Missing(700_000_001), None, 20);
+        book.apply_search(found, None, 20);
+        assert!(!book.players.contains_key(&700_000_002) && book.blacklist(700_000_002).is_empty());
+        assert!(book.players[&700_000_001].friend);
+        assert_eq!(book.players[&700_000_042].listed_at, Some(20));
+    }
+
+    #[test]
+    fn other_messages_are_not_taken() {
+        assert!(parse(&[num(3, 1), num(6, 1_798_714_557_062)].concat()).is_none());
+        assert!(parse(&msg(7, &[1, 2, 3])).is_none());
+    }
+}

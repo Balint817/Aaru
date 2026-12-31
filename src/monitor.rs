@@ -930,6 +930,29 @@ impl Monitor {
         for command in commands {
             *self.command_counts.entry(command.command_id).or_insert(0) += 1;
             crate::probe::observe(command.command_id, &command.proto_data);
+            // Other players, as far as the game itself fetched them.
+            if !command.from_client
+                && let Some(path) = crate::players_path()
+            {
+                use crate::players;
+                let data = &command.proto_data;
+                let own = self.session_uid;
+                let now = chrono::Utc::now().timestamp();
+                let saved = guarded("players", || {
+                    if let Some(entries) = players::parse(data) {
+                        Some(players::record(&path, entries, own, now))
+                    } else if let Some(search) = players::parse_search(data) {
+                        Some(players::record_search(&path, search, own, now))
+                    } else if let Some(friends) = players::parse_friends(data) {
+                        Some(players::record_friends(&path, friends))
+                    } else {
+                        players::parse_online(data).map(|states| players::record_online(&path, &states, now))
+                    }
+                });
+                if let Some(Err(error)) = saved {
+                    tracing::warn!("unable to save the player list: {error}");
+                }
+            }
             // The teapot: blueprints, gifts and placed furnishings.
             if let Some(event) = guarded("teapot", || crate::home_decode::parse(command.command_id, &command.proto_data, crate::home::catalog())) {
                 if event.is_list() {

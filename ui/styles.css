@@ -2836,3 +2836,30 @@ svg.ico-sm { width: 14px; height: 14px; }
   .home-set > summary { flex-wrap: wrap; }
   .home-pic { width: 48px; height: 48px; }
 }
+
+/* Players */
+.pl-row { display: flex; align-items: center; gap: 14px; margin-bottom: 8px; padding: 12px 14px; }
+.pl-row .home-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pl-picture { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; flex-shrink: 0; background: var(--bg-elevated); }
+.pl-card { width: 128px; max-height: 62px; object-fit: cover; border-radius: var(--r-md); flex-shrink: 0; }
+.pl-line { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; }
+.pl-line .sub { margin-top: 0; }
+.pl-uid { font-family: var(--font-mono); font-size: 12.5px; color: var(--text-2); }
+.pl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.pl-warn { color: var(--danger, #e5645a); }
+.pl-online { color: var(--ok); }
+button.pl-blocked-toggle, button.pl-blocked-uid { cursor: pointer; border: 1px solid var(--border-strong); font-family: inherit; }
+.pl-blocked { align-items: center; }
+.pl-showcase { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.pl-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex-shrink: 0; }
+.pl-side .sub { margin-top: 0; }
+.pl-hide { display: flex; gap: 4px; }
+.pl-hidden { margin-bottom: 10px; padding: 10px 14px; }
+.pl-hidden summary { cursor: pointer; }
+.pl-hidden-row { display: flex; align-items: center; gap: 12px; margin-top: 8px; flex-wrap: wrap; }
+.pl-hidden-row .sub { margin-top: 0; }
+@media (max-width: 800px) {
+  .pl-row { flex-wrap: wrap; }
+  .pl-card { display: none; }
+  .pl-side { flex-direction: row; flex-wrap: wrap; align-items: center; width: 100%; }
+}

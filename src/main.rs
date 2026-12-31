@@ -58,6 +58,7 @@ mod mob_drops;
 mod mob_watch;
 mod monitor;
 mod player_data;
+mod players;
 mod profiles;
 mod roster_tab;
 mod tauri_app;
@@ -69,6 +70,11 @@ mod wish;
 mod wish_store;
 
 const APP_ID: &str = "Aaru";
+
+/// Where the other players are kept: one list for all accounts.
+fn players_path() -> Option<PathBuf> {
+    Some(storage_dir(APP_ID)?.join("players.json"))
+}
 
 /// Data folder for `app_id` (matches `%APPDATA%/<app_id>/data` path on Windows).
 pub fn storage_dir(app_id: &str) -> Option<PathBuf> {
