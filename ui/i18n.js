@@ -12,6 +12,7 @@
 (() => {
   'use strict';
   const DICT = {
+ "Только с PSN или Xbox": "Only with PSN or Xbox",
  "Номер аккаунта скопирован": "Account number copied",
  "скрыто давно не виденных:": "not seen for over an hour, hidden:",
  "ДР от": "Birthday from",

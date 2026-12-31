@@ -55,6 +55,7 @@ const Players = (() => {
     if (f.notBlocked && player.blocks_you) return false;
     if (f.friends && Boolean(player.friend) !== (f.friends === 'yes')) return false;
     if (f.online && status(player, now) !== 'online') return false;
+    if (f.account && !(player.psn || player.gamertag)) return false;
     if (num(f.showcase) !== null && !(player.showcase || []).some(c => c.avatar === num(f.showcase))) return false;
     return true;
   }
@@ -109,7 +110,7 @@ function birthdayFilterHtml(f, set) {
 const PLAYERS_DEFAULTS = {
   q: '', uidFrom: '', uidTo: '', arMin: '', arMax: '', wlMin: '', wlMax: '', seen: '', join: '', world: '',
   platform: '', signature: '', character: '', friends: '', online: false, showcase: '', notBlocked: false,
-  sort: 'seen', reverse: false, ...BORN_DEFAULTS,
+  sort: 'seen', reverse: false, account: false, ...BORN_DEFAULTS,
 };
 // The block lists opened on the page, by UID of whose they are.
 const playersBlocked = {};
@@ -344,6 +345,7 @@ function renderPlayers() {
         ${select('friends', 'Друзья', [['', 'неважно'], ['yes', 'только друзья'], ['no', 'без друзей']])}
         ${select('showcase', 'Персонаж в витрине друга', [['', 'любой'], ...shown])}
         ${birthdayFilterHtml(f, 'playersSet')}
+        ${homeCheck(!!f.account, `playersSet('account', ${!f.account});renderPlayers()`, 'Только с PSN или Xbox')}
         ${homeCheck(!!f.online, `playersSet('online', ${!f.online});renderPlayers()`, 'Только друзья в сети')}
         ${homeCheck(!!f.notBlocked, `playersSet('notBlocked', ${!f.notBlocked});renderPlayers()`, 'Без тех, кто вас заблокировал')}
       </div>

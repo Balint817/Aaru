@@ -79,6 +79,15 @@ pub struct Entry {
     pub blacklist: Vec<u32>,
 }
 
+/// The console accounts of a player, as far as the game told them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Account {
+    pub psn: String,
+    pub gamertag: String,
+    pub xuid: String,
+}
+
 /// Someone left out of the listing.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Hidden {
@@ -333,6 +342,23 @@ pub fn parse_profile(message: &[u8]) -> Option<(u32, [u32; 2])> {
     .then_some((uid, [month, day]))
 }
 
+/// The player and console accounts an opened profile of Miliastra Wonderland tells of, if a
+/// message is one.  It tells them of those who are not friends, too.
+pub fn parse_account(message: &[u8]) -> Option<(u32, Account)> {
+    let body = body(message)?;
+    if body.iter().any(|(field, _)| !matches!(field, 7 | 11)) {
+        return None;
+    }
+    let opened = fields(parts(&body, 11).next()?)?;
+    let list = fields(parts(&opened, 1).next()?)?;
+    let uid = number(&list, 1);
+    (is_uid(uid)
+        && !text(&list, 4).is_empty()
+        && number(&list, 18) > 200_000
+        && number(&list, 20) > 1_500_000_000)
+        .then(|| (uid, Account { psn: text(&list, 12), gamertag: text(&list, 13), xuid: text(&list, 15) }))
+}
+
 /// Who is online, as the friends screen keeps asking.  Such a message says so little about
 /// itself that it only counts if everyone in it is already known to be a friend.
 pub fn parse_online(message: &[u8]) -> Option<Vec<(u32, bool)>> {
@@ -360,6 +386,8 @@ pub struct Book {
     pub blacklists: BTreeMap<u32, Vec<u32>>,
     /// Kept apart, as neither list tells of them.
     pub birthdays: BTreeMap<u32, [u32; 2]>,
+    /// Console accounts from opened profiles, kept apart likewise.
+    pub accounts: BTreeMap<u32, Account>,
 }
 
 impl Book {
@@ -481,6 +509,14 @@ impl Book {
             .cloned()
             .map(|mut p| {
                 p.birthday = self.birthdays.get(&p.uid).copied();
+                // What the friend list tells comes first.
+                if let Some(account) = self.accounts.get(&p.uid) {
+                    for (own, told) in [(&mut p.psn, &account.psn), (&mut p.gamertag, &account.gamertag), (&mut p.xuid, &account.xuid)] {
+                        if own.is_empty() {
+                            own.clone_from(told);
+                        }
+                    }
+                }
                 p
             })
             .collect();
@@ -557,6 +593,16 @@ pub fn record_birthday(path: &Path, uid: u32, birthday: [u32; 2]) -> std::io::Re
     })
 }
 
+pub fn record_account(path: &Path, uid: u32, account: Account) -> std::io::Result<()> {
+    change(path, |book| {
+        if account == Account::default() {
+            book.accounts.remove(&uid);
+        } else {
+            book.accounts.insert(uid, account);
+        }
+    })
+}
+
 pub fn record_friends(path: &Path, friends: Vec<Player>, now: i64) -> std::io::Result<()> {
     change(path, |book| book.apply_friends(friends, now))
 }
@@ -583,6 +629,7 @@ pub fn clear(path: &Path) -> std::io::Result<()> {
         book.players.clear();
         book.blacklists.clear();
         book.birthdays.clear();
+        book.accounts.clear();
     })
 }
 
@@ -748,6 +795,20 @@ mod tests {
         book.apply(list(), None, 10);
         let players = book.listing(10).0;
         assert_eq!(players.iter().filter_map(|p| p.birthday).collect::<Vec<_>>(), [[3, 26]]);
+    }
+
+    #[test]
+    fn an_opened_miliastra_profile_tells_the_accounts() {
+        let profile = [num(1, 700_000_001), msg(4, b"name"), msg(12, b"psn"), num(18, 210_160), num(20, 1_798_734_365)].concat();
+        let message = [num(7, 3), msg(11, &msg(1, &profile))].concat();
+        let (uid, account) = parse_account(&message).unwrap();
+        assert_eq!((uid, account.psn.as_str(), account.gamertag.as_str()), (700_000_001, "psn", ""));
+        assert!(parse_profile(&message).is_none() && parse_friends(&message).is_none());
+
+        let mut book = Book::default();
+        book.accounts.insert(uid, account);
+        book.apply(list(), None, 10);
+        assert_eq!(book.listing(10).0.iter().map(|p| p.psn.as_str()).collect::<String>(), "psn");
     }
 
     #[test]

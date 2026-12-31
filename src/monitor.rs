@@ -945,6 +945,8 @@ impl Monitor {
                         Some(players::record_search(&path, search, own, now))
                     } else if let Some((uid, birthday)) = players::parse_profile(data) {
                         Some(players::record_birthday(&path, uid, birthday))
+                    } else if let Some((uid, account)) = players::parse_account(data) {
+                        Some(players::record_account(&path, uid, account))
                     } else if let Some(friends) = players::parse_friends(data) {
                         Some(players::record_friends(&path, friends, now))
                     } else {
