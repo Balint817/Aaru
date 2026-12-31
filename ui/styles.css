@@ -2848,6 +2848,7 @@ svg.ico-sm { width: 14px; height: 14px; }
 .pl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .pl-warn { color: var(--danger, #e5645a); }
 .pl-online { color: var(--ok); }
+.pl-birthday { color: var(--ok); font-weight: 600; }
 button.pl-blocked-toggle, button.pl-blocked-uid { cursor: pointer; border: 1px solid var(--border-strong); font-family: inherit; }
 .pl-blocked { align-items: center; }
 .pl-showcase { display: flex; flex-wrap: wrap; gap: 2px 12px; }
@@ -2863,3 +2864,23 @@ button.pl-blocked-toggle, button.pl-blocked-uid { cursor: pointer; border: 1px s
   .pl-card { display: none; }
   .pl-side { flex-direction: row; flex-wrap: wrap; align-items: center; width: 100%; }
 }
+
+.co-card { margin-bottom: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.co-head { display: flex; align-items: center; gap: 14px; }
+.co-head .home-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.co-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; align-items: start; }
+.co-char { border: 1px solid var(--border-subtle); border-radius: var(--r-md); padding: 10px; }
+.co-char-head { display: flex; gap: 10px; }
+.co-char-head .home-main { min-width: 0; overflow-wrap: anywhere; }
+.co-face { width: 56px; height: 56px; border-radius: var(--r-md); object-fit: cover; flex-shrink: 0; background: var(--bg-elevated); }
+.co-small { width: 30px; height: 30px; object-fit: contain; flex-shrink: 0; }
+.co-health { margin-top: 8px; font-size: 12.5px; color: var(--ok); }
+.co-health:empty { display: none; }
+.co-stats { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 8px 0; font-size: 12.5px; }
+.co-stat .sub { display: inline; margin: 0; }
+.co-artifact, .co-shown { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 12.5px; }
+.co-showcase { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.co-ping { font-family: var(--font-mono); font-size: 12px; margin-left: 6px; }
+.co-good { color: var(--ok); }
+.co-fair { color: var(--text-2); }
+.co-bad { color: var(--bad); }

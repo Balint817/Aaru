@@ -58,6 +58,7 @@ mod mob_drops;
 mod mob_watch;
 mod monitor;
 mod player_data;
+mod coop;
 mod players;
 mod profiles;
 mod roster_tab;
@@ -74,6 +75,11 @@ const APP_ID: &str = "Aaru";
 /// Where the other players are kept: one list for all accounts.
 fn players_path() -> Option<PathBuf> {
     Some(storage_dir(APP_ID)?.join("players.json"))
+}
+
+/// Where those met in co-op are kept.
+fn coop_path() -> Option<PathBuf> {
+    Some(storage_dir(APP_ID)?.join("coop.json"))
 }
 
 /// Data folder for `app_id` (matches `%APPDATA%/<app_id>/data` path on Windows).

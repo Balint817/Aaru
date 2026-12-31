@@ -1,4 +1,5 @@
 //! Other players: those the game has offered for co-op, those looked up by UID, and friends.
+//! Of an opened profile only the birthday is kept.
 //! Nothing is asked of the server; this only keeps what the game itself fetched.
 //!
 //! Like the teapot, the message is recognised by its make-up, not by command ids.
@@ -62,6 +63,8 @@ pub struct Player {
     /// Whether the friend was online, and when that was last told.
     pub online: bool,
     pub checked_at: Option<i64>,
+    /// Month and day, known once their profile has been opened in the game.
+    pub birthday: Option<[u32; 2]>,
 }
 
 /// An entry as it came, with the UIDs the player has blocked.
@@ -80,12 +83,12 @@ pub struct Hidden {
 }
 
 #[derive(Clone, Copy)]
-enum Value<'a> {
+pub(crate) enum Value<'a> {
     Number(u64),
     Bytes(&'a [u8]),
 }
 
-type Fields<'a> = Vec<(u64, Value<'a>)>;
+pub(crate) type Fields<'a> = Vec<(u64, Value<'a>)>;
 
 fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
     let mut value = 0u64;
@@ -100,7 +103,7 @@ fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
     None
 }
 
-fn fields(bytes: &[u8]) -> Option<Fields<'_>> {
+pub(crate) fn fields(bytes: &[u8]) -> Option<Fields<'_>> {
     let mut at = 0;
     let mut out = Vec::new();
     while at < bytes.len() {
@@ -114,12 +117,13 @@ fn fields(bytes: &[u8]) -> Option<Fields<'_>> {
                 at = end;
                 Value::Bytes(part)
             }
-            // Fixed-size numbers, which the list has no use for.
+            // Fixed-size numbers, as their bits.
             wire @ (1 | 5) => {
                 let length = if wire == 1 { 8 } else { 4 };
-                bytes.get(at..at + length)?;
+                let mut raw = [0; 8];
+                raw[..length].copy_from_slice(bytes.get(at..at + length)?);
                 at += length;
-                Value::Number(0)
+                Value::Number(u64::from_le_bytes(raw))
             }
             _ => return None,
         };
@@ -132,7 +136,7 @@ fn fields(bytes: &[u8]) -> Option<Fields<'_>> {
 }
 
 /// A number, which is 0 when it is left out.
-fn number(list: &Fields, field: u64) -> u32 {
+pub(crate) fn number(list: &Fields, field: u64) -> u32 {
     list.iter()
         .find_map(|(f, v)| match v {
             Value::Number(n) if *f == field => u32::try_from(*n).ok(),
@@ -141,14 +145,14 @@ fn number(list: &Fields, field: u64) -> u32 {
         .unwrap_or(0)
 }
 
-fn parts<'a>(list: &Fields<'a>, field: u64) -> impl Iterator<Item = &'a [u8]> {
+pub(crate) fn parts<'a>(list: &Fields<'a>, field: u64) -> impl Iterator<Item = &'a [u8]> {
     list.iter().filter_map(move |(f, v)| match v {
         Value::Bytes(b) if *f == field => Some(*b),
         _ => None,
     })
 }
 
-fn packed(list: &Fields, field: u64) -> Vec<u32> {
+pub(crate) fn packed(list: &Fields, field: u64) -> Vec<u32> {
     let Some(bytes) = parts(list, field).next() else {
         return Vec::new();
     };
@@ -163,7 +167,7 @@ fn packed(list: &Fields, field: u64) -> Vec<u32> {
     out
 }
 
-fn text(list: &Fields, field: u64) -> String {
+pub(crate) fn text(list: &Fields, field: u64) -> String {
     parts(list, field)
         .next()
         .and_then(|b| std::str::from_utf8(b).ok())
@@ -171,11 +175,11 @@ fn text(list: &Fields, field: u64) -> String {
         .to_owned()
 }
 
-fn is_uid(uid: u32) -> bool {
+pub(crate) fn is_uid(uid: u32) -> bool {
     (100_000_000..2_000_000_000).contains(&uid)
 }
 
-fn entry(bytes: &[u8]) -> Option<Entry> {
+pub(crate) fn entry(bytes: &[u8]) -> Option<Entry> {
     let list = fields(bytes)?;
     let picture = match parts(&list, 12).next() {
         Some(inner) => {
@@ -208,7 +212,7 @@ fn entry(bytes: &[u8]) -> Option<Entry> {
 }
 
 /// The fields of a message without its header: sequence (3) and time in milliseconds (6).
-fn body(message: &[u8]) -> Option<Fields<'_>> {
+pub(crate) fn body(message: &[u8]) -> Option<Fields<'_>> {
     let mut body = fields(message)?;
     body.retain(|(f, v)| {
         !matches!((f, v), (3, Value::Number(_)))
@@ -284,6 +288,8 @@ fn friend(bytes: &[u8]) -> Option<Player> {
         showcase,
         active_at: Some(i64::from(active)),
         friend: true,
+        // Left out of those who are offline.
+        online: number(&list, 7) == 1,
         ..Player::default()
     };
     (is_uid(player.uid) && !player.name.is_empty() && (1..=60).contains(&player.ar) && player.wl <= 9 && active > 1_500_000_000)
@@ -298,6 +304,25 @@ pub fn parse_friends(message: &[u8]) -> Option<Vec<Player>> {
     }
     let friends: Vec<Player> = parts(&body, 10).map(friend).collect::<Option<_>>()?;
     (friends.len() == body.len()).then_some(friends)
+}
+
+/// The player and birthday an opened profile tells of, if a message is a profile.
+pub fn parse_profile(message: &[u8]) -> Option<(u32, [u32; 2])> {
+    let body = body(message)?;
+    let [(6, Value::Bytes(detail))] = body.as_slice() else {
+        return None;
+    };
+    let list = fields(detail)?;
+    let birthday = fields(parts(&list, 6).next()?)?;
+    let (month, day) = (number(&birthday, 1), number(&birthday, 2));
+    let uid = number(&list, 1);
+    (is_uid(uid)
+        && !text(&list, 2).is_empty()
+        && (1..=60).contains(&number(&list, 3))
+        && number(&list, 14) > 200_000
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day))
+    .then_some((uid, [month, day]))
 }
 
 /// Who is online, as the friends screen keeps asking.  Such a message says so little about
@@ -325,6 +350,8 @@ pub struct Book {
     pub hidden: BTreeMap<u32, Hidden>,
     /// The UIDs each player has blocked, where there are any.
     pub blacklists: BTreeMap<u32, Vec<u32>>,
+    /// Kept apart, as neither list tells of them.
+    pub birthdays: BTreeMap<u32, [u32; 2]>,
 }
 
 impl Book {
@@ -358,8 +385,8 @@ impl Book {
         self.trim(LIMIT);
     }
 
-    /// Takes in the whole friend list.
-    pub fn apply_friends(&mut self, friends: Vec<Player>) {
+    /// Takes in the whole friend list, which also tells who is online.
+    pub fn apply_friends(&mut self, friends: Vec<Player>, now: i64) {
         for player in self.players.values_mut() {
             player.friend = false;
         }
@@ -371,9 +398,8 @@ impl Book {
                 player.blocked = old.blocked;
                 player.blocks_you = old.blocks_you;
                 player.listed_at = old.listed_at;
-                player.online = old.online;
-                player.checked_at = old.checked_at;
             }
+            player.checked_at = Some(now);
             self.players.insert(player.uid, player);
         }
         // Someone no longer a friend and never listed has nothing to stay for.
@@ -442,6 +468,10 @@ impl Book {
             .values()
             .filter(|p| !self.hidden.contains_key(&p.uid))
             .cloned()
+            .map(|mut p| {
+                p.birthday = self.birthdays.get(&p.uid).copied();
+                p
+            })
             .collect();
         (players, self.hidden.clone())
     }
@@ -510,8 +540,14 @@ pub fn record_search(path: &Path, search: Search, own: Option<u32>, now: i64) ->
     change(path, |book| book.apply_search(search, own, now))
 }
 
-pub fn record_friends(path: &Path, friends: Vec<Player>) -> std::io::Result<()> {
-    change(path, |book| book.apply_friends(friends))
+pub fn record_birthday(path: &Path, uid: u32, birthday: [u32; 2]) -> std::io::Result<()> {
+    change(path, |book| {
+        book.birthdays.insert(uid, birthday);
+    })
+}
+
+pub fn record_friends(path: &Path, friends: Vec<Player>, now: i64) -> std::io::Result<()> {
+    change(path, |book| book.apply_friends(friends, now))
 }
 
 pub fn record_online(path: &Path, states: &[(u32, bool)], now: i64) -> std::io::Result<()> {
@@ -535,6 +571,7 @@ pub fn clear(path: &Path) -> std::io::Result<()> {
     change(path, |book| {
         book.players.clear();
         book.blacklists.clear();
+        book.birthdays.clear();
     })
 }
 
@@ -634,7 +671,8 @@ mod tests {
         let one = |uid: u64| {
             let shown = [num(1, 10_000_052), num(2, 90), num(4, 3)].concat();
             let entry = [num(1, uid), msg(2, b"friend"), num(3, 60), num(5, 9), num(12, 1_798_702_342), msg(17, b"nick"), msg(22, &shown)];
-            msg(10, &entry.concat())
+            let online = if uid == 700_000_009 { num(7, 1) } else { Vec::new() };
+            msg(10, &[entry.concat(), online].concat())
         };
         parse_friends(&[head(), one(700_000_001), one(700_000_009)].concat()).unwrap()
     }
@@ -643,7 +681,9 @@ mod tests {
     fn friends_and_the_coop_list_add_to_each_other() {
         let mut book = Book::default();
         book.apply(list(), None, 10);
-        book.apply_friends(friends());
+        book.apply_friends(friends(), 15);
+        let player = &book.players[&700_000_001];
+        assert!(!player.online && player.checked_at == Some(15) && book.players[&700_000_009].online);
         assert_eq!(book.players.len(), 7);
         book.apply(list(), None, 20);
         let player = &book.players[&700_000_001];
@@ -656,7 +696,7 @@ mod tests {
         assert!(!book.players[&700_000_001].online && book.players[&700_000_009].online);
         assert!(!book.apply_online(&[(700_000_002, true)], 30));
 
-        book.apply_friends(Vec::new());
+        book.apply_friends(Vec::new(), 40);
         assert_eq!(book.players.len(), 6);
     }
 
@@ -673,7 +713,7 @@ mod tests {
 
         let mut book = Book::default();
         book.apply(list(), None, 10);
-        book.apply_friends(friends());
+        book.apply_friends(friends(), 10);
         assert_eq!(book.blacklist(700_000_002), [(700_000_000, Some("name".to_owned()))]);
         book.apply_search(missing, None, 20);
         book.apply_search(Search::Missing(700_000_001), None, 20);
@@ -681,6 +721,20 @@ mod tests {
         assert!(!book.players.contains_key(&700_000_002) && book.blacklist(700_000_002).is_empty());
         assert!(book.players[&700_000_001].friend);
         assert_eq!(book.players[&700_000_042].listed_at, Some(20));
+    }
+
+    #[test]
+    fn an_opened_profile_tells_the_birthday() {
+        let birthday = [num(1, 3), num(2, 26)].concat();
+        let detail = [num(1, 700_000_001), msg(2, b"name"), num(3, 60), msg(6, &birthday), num(14, 210_001)].concat();
+        let (uid, birthday) = parse_profile(&[head(), msg(6, &detail)].concat()).unwrap();
+        assert_eq!((uid, birthday), (700_000_001, [3, 26]));
+
+        let mut book = Book::default();
+        book.birthdays.insert(uid, birthday);
+        book.apply(list(), None, 10);
+        let players = book.listing(10).0;
+        assert_eq!(players.iter().filter_map(|p| p.birthday).collect::<Vec<_>>(), [[3, 26]]);
     }
 
     #[test]

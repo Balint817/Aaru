@@ -59,6 +59,10 @@
       <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3"/><path d="M6.5 19c1-3 3-4 5.5-4s4.5 1 5.5 4"/></svg>
       <span>Игроки</span>
     </button>
+    <button class="nav-item" data-page="coop" onclick="setPage('coop')">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 20c0-3.5 2.5-6 6-6s6 2.5 6 6M15 14c3 0 6 2 6 5"/></svg>
+      <span>Кооп</span>
+    </button>
     <button class="nav-item" data-page="events" onclick="setPage('events')">
       <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
       <span>События</span>
@@ -137,6 +141,7 @@
       <section class="page" id="page-map"></section>
       <section class="page" id="page-events"></section>
       <section class="page" id="page-players"></section>
+      <section class="page" id="page-coop"></section>
     </main>
   </div>
 
@@ -182,6 +187,7 @@
   <script src="i18n.js"></script>
   <script src="home_planner.js"></script>
   <script src="players.js"></script>
+  <script src="coop.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

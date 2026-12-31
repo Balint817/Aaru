@@ -37,4 +37,14 @@ assert.deepStrictEqual(among({ friends: 'no' }), ['kirkirch', 'Solrey', 'Zed']);
 assert.deepStrictEqual(among({ online: true }), ['Van']);
 assert.deepStrictEqual(among({ showcase: '10000052' }), ['Van']);
 assert.deepStrictEqual(among({ friends: 'yes', sort: 'active' }), ['Van', 'Old']);
+const born = { birthday: [3, 26] };
+assert.ok(Players.isBirthday(born, new Date(2027, 2, 26)));
+assert.ok(!Players.isBirthday(born, new Date(2027, 2, 27)) && !Players.isBirthday({}, new Date(2027, 2, 26)));
+// The co-op history is searched by player and by character, and pings are graded.
+const Coop = require('../ui/coop.js');
+const visitors = [{ player: { uid: 7, name: 'Alt', signature: '' }, characters: [{ name: 'Zhongli' }], showcase: [] }];
+assert.strictEqual(Coop.filter(visitors, 'zhong').length, 1);
+assert.strictEqual(Coop.filter(visitors, 'skirk').length, 0);
+assert.strictEqual(Coop.pingClass(5), 'good');
+assert.strictEqual(Coop.pingClass(300), 'bad');
 console.log('players: ok');

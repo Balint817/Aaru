@@ -943,14 +943,30 @@ impl Monitor {
                         Some(players::record(&path, entries, own, now))
                     } else if let Some(search) = players::parse_search(data) {
                         Some(players::record_search(&path, search, own, now))
+                    } else if let Some((uid, birthday)) = players::parse_profile(data) {
+                        Some(players::record_birthday(&path, uid, birthday))
                     } else if let Some(friends) = players::parse_friends(data) {
-                        Some(players::record_friends(&path, friends))
+                        Some(players::record_friends(&path, friends, now))
                     } else {
                         players::parse_online(data).map(|states| players::record_online(&path, &states, now))
                     }
                 });
                 if let Some(Err(error)) = saved {
                     tracing::warn!("unable to save the player list: {error}");
+                }
+            }
+            // Who is in the world: their characters, pings and opened profiles.
+            if !command.from_client
+                && let Some(path) = crate::coop_path()
+            {
+                let data = &command.proto_data;
+                let own = self.session_uid;
+                let saved = guarded("coop", || {
+                    crate::coop::parse(data)
+                        .map(|event| crate::coop::record(&path, event, own, chrono::Utc::now().timestamp()))
+                });
+                if let Some(Err(error)) = saved {
+                    tracing::warn!("unable to save the co-op history: {error}");
                 }
             }
             // The teapot: blueprints, gifts and placed furnishings.

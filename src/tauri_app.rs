@@ -3740,6 +3740,176 @@ fn debug_mark(backend: tauri::State<'_, Arc<Backend>>, label: String) {
     }
 }
 
+/// The name of the picture of a profile.
+fn profile_icon(player: &crate::players::Player) -> Option<String> {
+    static ART: std::sync::LazyLock<serde_json::Value> =
+        std::sync::LazyLock::new(|| serde_json::from_str(include_str!("data/players_art.json")).unwrap_or_default());
+    let picture = player.picture;
+    ART["pfps"][picture.id.to_string()].as_str().map(str::to_owned).or_else(|| {
+        character_subject(upgrade_store::data(), &live_data::current(), picture.avatar).map(|c| format!("{}_Circle", c.icon))
+    })
+}
+
+/// The stats of a character worth showing, in order.
+const COOP_STATS: [(u32, &str); 16] = [
+    (2000, "HP"),
+    (2001, "ATTACK"),
+    (2002, "DEFENSE"),
+    (28, "ELEMENT_MASTERY"),
+    (20, "CRITICAL"),
+    (22, "CRITICAL_HURT"),
+    (23, "CHARGE_EFFICIENCY"),
+    (26, "HEAL_ADD"),
+    (30, "PHYSICAL_ADD_HURT"),
+    (40, "FIRE_ADD_HURT"),
+    (41, "ELEC_ADD_HURT"),
+    (42, "WATER_ADD_HURT"),
+    (43, "GRASS_ADD_HURT"),
+    (44, "WIND_ADD_HURT"),
+    (45, "ROCK_ADD_HURT"),
+    (46, "ICE_ADD_HURT"),
+];
+
+/// A character met in co-op, with names in place of numbers.
+fn coop_character(character: &crate::coop::Character, russian: bool) -> serde_json::Value {
+    let data = upgrade_store::data();
+    let live = live_data::current();
+    let subject = character_subject(data, &live, character.avatar);
+    let stats: Vec<_> = COOP_STATS
+        .iter()
+        .filter_map(|(id, prop)| {
+            let value = *character.stats.get(id)?;
+            Some(format_art_prop(prop, value, russian))
+        })
+        .collect();
+    let weapon = character.weapon.as_ref().map(|weapon| {
+        let subject = weapon_subject(data, &live, weapon.id);
+        serde_json::json!({
+            "name": subject.as_ref().map_or_else(|| format!("#{}", weapon.id), |w| w.name.get(russian).to_owned()),
+            "icon": subject.as_ref().map(|w| w.icon.clone()),
+            "level": weapon.level,
+            "refine": weapon.refine,
+        })
+    });
+    let artifacts: Vec<_> = character
+        .artifacts
+        .iter()
+        .map(|artifact| {
+            let known = data.artifacts.get(&artifact.id);
+            let main = known.and_then(|known| {
+                let prop = data.main_props.get(&artifact.main)?;
+                let value = data.main_value(known.rarity, prop, artifact.level)?;
+                Some(format_art_prop(prop, value, russian))
+            });
+            // The rolls of one substat add up to its value.
+            let mut subs: Vec<(&str, f32)> = Vec::new();
+            for affix in artifact.rolls.iter().filter_map(|id| data.affixes.get(id)) {
+                match subs.iter_mut().find(|(prop, _)| *prop == affix.prop) {
+                    Some((_, value)) => *value += affix.value,
+                    None => subs.push((&affix.prop, affix.value)),
+                }
+            }
+            serde_json::json!({
+                "set": known.and_then(|k| data.sets.get(&k.set)).map(|name| name.get(russian).to_owned()),
+                "icon": known.map(|k| k.icon.clone()),
+                "level": artifact.level,
+                "main": main,
+                "subs": subs.into_iter().map(|(prop, value)| format_art_prop(prop, value, russian)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    // Normal attack, skill and burst, by the depot; raises name their talent by the last two digits.
+    let depot = data.depots.get(&character.depot);
+    let talents: Vec<_> = depot.map_or_else(Vec::new, |depot| {
+        [(&depot.normal, 31), (&depot.skill, 32), (&depot.burst, 39)]
+            .iter()
+            .filter_map(|(talent, group)| {
+                let level = character.talents.iter().find(|t| t.skill == talent.skill_id)?.level;
+                let extra = character.talents.iter().find(|t| t.level == 0 && t.skill % 100 == *group).map_or(0, |t| t.extra);
+                Some(level + extra)
+            })
+            .collect()
+    });
+    serde_json::json!({
+        "avatar": character.avatar,
+        "name": subject.as_ref().map_or_else(|| format!("#{}", character.avatar), |c| c.name.get(russian).to_owned()),
+        "icon": subject.as_ref().map(|c| c.icon.clone()),
+        "level": character.level,
+        "constellation": character.constellation,
+        "stats": stats,
+        "weapon": weapon,
+        "artifacts": artifacts,
+        "talents": talents,
+        "obtained": character.obtained,
+        "friendship": character.friendship,
+        "from_profile": character.from_profile,
+        "seen_at": character.seen_at,
+    })
+}
+
+/// Those met in co-op, with their characters and what their profiles told.
+#[tauri::command]
+fn get_coop(backend: tauri::State<'_, Arc<Backend>>) -> serde_json::Value {
+    let russian = is_russian(&backend);
+    let own = shown_uid(&backend);
+    let (mut visitors, pings) = crate::coop_path()
+        .map(|path| crate::coop::listing(&path, chrono::Utc::now().timestamp()))
+        .unwrap_or_default();
+    visitors.retain(|v| Some(v.player.uid) != own);
+    let upgrades = upgrade_store::data();
+    let live = live_data::current();
+    let list: Vec<_> = visitors
+        .iter()
+        .map(|visitor| {
+            let characters: Vec<_> = visitor.characters.values().map(|c| coop_character(c, russian)).collect();
+            // Shown on the profile but never looked at or brought along: only name and level.
+            let showcase: Vec<_> = visitor.profile.as_ref().map_or_else(Vec::new, |profile| {
+                profile
+                    .showcase
+                    .iter()
+                    .filter(|shown| !visitor.characters.contains_key(&shown.avatar))
+                    .map(|shown| {
+                        let subject = character_subject(upgrades, &live, shown.avatar);
+                        serde_json::json!({
+                            "name": subject.as_ref().map_or_else(|| format!("#{}", shown.avatar), |c| c.name.get(russian).to_owned()),
+                            "icon": subject.as_ref().map(|c| c.icon.clone()),
+                            "level": shown.level,
+                            "constellation": profile.constellations_shown.then_some(shown.constellation),
+                        })
+                    })
+                    .collect()
+            });
+            serde_json::json!({
+                "player": visitor.player,
+                "picture": profile_icon(&visitor.player),
+                "first_seen": visitor.first_seen,
+                "last_seen": visitor.last_seen,
+                "visits": visitor.visits,
+                "requested_at": visitor.requested_at,
+                "profile": visitor.profile,
+                "characters": characters,
+                "showcase": showcase,
+            })
+        })
+        .collect();
+    serde_json::json!({ "visitors": list, "pings": pings })
+}
+
+/// Only what changes by the second: pings and HP.
+#[tauri::command]
+fn get_coop_live() -> serde_json::Value {
+    let (pings, health) = crate::coop_path()
+        .map(|path| crate::coop::live(&path, chrono::Utc::now().timestamp()))
+        .unwrap_or_default();
+    serde_json::json!({ "pings": pings, "health": health })
+}
+
+#[tauri::command]
+fn clear_coop() -> Result<(), String> {
+    let path = crate::coop_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
+    crate::coop::clear(&path).map_err(|e| e.to_string())
+}
+
 /// The players known of, with their pictures.
 #[tauri::command]
 fn get_players(backend: tauri::State<'_, Arc<Backend>>) -> serde_json::Value {
@@ -6314,6 +6484,9 @@ pub fn run(
             set_language,
             debug_mark,
             get_players,
+            get_coop,
+            get_coop_live,
+            clear_coop,
             get_blacklist,
             clear_players,
             hide_player,

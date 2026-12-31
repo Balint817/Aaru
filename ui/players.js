@@ -50,7 +50,11 @@ const Players = (() => {
       });
   }
 
-  return { PLATFORMS, filter, matches, status };
+  // The game tells month and day only.
+  const isBirthday = (player, date) => !!player.birthday
+    && player.birthday[0] === date.getMonth() + 1 && player.birthday[1] === date.getDate();
+
+  return { PLATFORMS, filter, matches, status, isBirthday };
 })();
 
 if (typeof module !== 'undefined') module.exports = Players;
@@ -163,6 +167,13 @@ function playerRowHtml(player, now) {
   if (player.friend) chips.push('<span>друг</span>');
   if (status === 'online') chips.push('<span class="pl-online">в сети</span>');
   if (status === 'offline') chips.push('<span>не в сети</span>');
+  if (player.birthday) {
+    const day = new Date(2000, player.birthday[0] - 1, player.birthday[1])
+      .toLocaleDateString(window.AaruI18n?.lang === 'en' ? 'en-GB' : 'ru-RU', { day: 'numeric', month: 'long' });
+    chips.push(Players.isBirthday(player, new Date(now * 1000))
+      ? '<span class="pl-birthday">сегодня день рождения</span>'
+      : `<span>день рождения:</span> <span translate="no">${day}</span>`);
+  }
   if (player.join === 1) chips.push('<span>вход свободный</span>');
   if (player.join === 2) chips.push('<span>вход по запросу</span>');
   if (player.in_world) chips.push(`<span>в мире:</span> ${player.in_world}`);
@@ -186,7 +197,7 @@ function playerRowHtml(player, now) {
     ${card ? image(card, 'pl-card') : ''}
     <div class="pl-side">
       ${player.listed_at ? `<div class="sub">${playersAgo(player.listed_at, now)}</div>` : ''}
-      ${player.active_at ? `<div class="sub"><span>вход в игру:</span> ${playersAgo(player.active_at, now)}</div>` : ''}
+      ${player.active_at ? `<div class="sub"><span>был в сети:</span> ${playersAgo(player.active_at, now)}</div>` : ''}
       <button class="btn btn-sm btn-primary" onclick="playersCopy(${player.uid})">Копировать UID</button>
       <div class="pl-hide">
         <button class="btn btn-sm btn-ghost" onclick="playersHide(${player.uid}, 10)">Скрыть на 10 минут</button>
