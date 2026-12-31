@@ -460,9 +460,12 @@ pub fn observe(command_id: u16, body: &[u8]) {
         // thing put into view, a change of scene) is kept whenever it comes, a good
         // many of them: they are what the maps of the scenes are worked out from.
         let places = matches!(command_id, 4469 | 20584 | 27748 | 26942);
-        if (in_window || places) && body.len() <= RAW_MAX_LEN && window.bytes < RAW_MAX_BYTES {
+        // What co-op is read from is kept whenever it comes too: with only a few of each
+        // kind, one change of stats or of gear hides among the rest.
+        let coop = matches!(command_id, 6587 | 29234 | 6295 | 23648 | 6247);
+        if (in_window || places || coop) && body.len() <= RAW_MAX_LEN && window.bytes < RAW_MAX_BYTES {
             let taken = window.samples.entry(command_id).or_insert(0);
-            if *taken < if places { 600 } else { RAW_SAMPLES } {
+            if *taken < if places || coop { 600 } else { RAW_SAMPLES } {
                 *taken += 1;
                 window.bytes += body.len() * 2;
                 drop(window);

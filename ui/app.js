@@ -4332,6 +4332,7 @@ async function openSettings(tab = 'general') {
           <div class="kicker" style="margin-top:6px;">Уведомления поверх игры</div>
           <div class="list-row"><div><strong>Попап синхронизации данных</strong><div class="sub">Сверху по центру экрана при подключении игры</div></div><span class="switch ${s.show_capture_popup?'on':''}" onclick="toggleSettingFlag('show_capture_popup',this)"></span></div>
           <div class="list-row"><div><strong>Живая лента изменений (лут)</strong><div class="sub">Слева внизу: мора, примогемы, предметы и апгрейды</div></div><span class="switch ${s.show_changes_popup?'on':''}" onclick="toggleSettingFlag('show_changes_popup',this)"></span></div>
+          <div class="list-row"><div><strong>Энергия отряда поверх игры</strong><div class="sub">Справа по центру: энергия персонажей всех игроков</div></div><span class="switch ${s.show_coop_energy?'on':''}" onclick="toggleSettingFlag('show_coop_energy',this)"></span></div>
         </div>
         <div class="settings-pane ${tab==='notifications'?'active':''}" id="sp-notifications">
           ${(() => {
@@ -4538,7 +4539,7 @@ async function openSettings(tab = 'general') {
         </div>
         <div class="settings-pane ${tab==='diag'?'active':''}" id="sp-diag">
           <div class="kicker">Power Tools</div>
-          <div class="list-row"><div><strong>Traffic Probe (запись трафика)</strong></div><span class="switch" onclick="this.classList.toggle('on');invoke('set_probe_enabled',{enabled:this.classList.contains('on')})"></span></div>
+          <div class="list-row"><div><strong>Traffic Probe (запись трафика)</strong></div><span class="switch ${probeOn?'on':''}" onclick="this.classList.toggle('on');probeOn=this.classList.contains('on');invoke('set_probe_enabled',{enabled:probeOn})"></span></div>
           <div class="list-row"><div><strong>Метка в записи трафика</strong><div class="sub">Напишите, что сейчас сделаете, нажмите «Отметить» и сделайте это в течение 40 секунд</div></div></div>
           <div style="display:flex;gap:8px;margin:6px 0 10px;">
             <input id="probeMarkInput" style="flex:1;" placeholder="например: куплен чертёж Chair" onkeydown="if(event.key==='Enter')doProbeMark()">
@@ -4850,6 +4851,9 @@ async function confirmDelProfile(btn, uid) {
   if (btn.dataset.armed) { await invoke('delete_profile', { uid }); showToast('Профиль удалён', 'info'); closeModals(); await refreshAll(); }
   else { btn.dataset.armed = '1'; btn.textContent = 'Точно?'; }
 }
+// The probe runs until Aaru quits; its switch is drawn again with the settings.
+let probeOn = false;
+
 async function doProbeMark() {
   const el = document.getElementById('probeMarkInput');
   const label = (el?.value || '').trim();

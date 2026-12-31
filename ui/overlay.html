@@ -126,6 +126,23 @@
   .ov-bar-fill.ok { background: var(--ok); }
   .ov-bar-fill.bad { background: var(--bad); }
 
+  /* Party Energy */
+  .ov-energy {
+    width: 208px;
+    background: rgba(13, 14, 19, 0.82);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .ov-en-player { font-size: 10.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ov-en-row { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 8px; }
+  .ov-en-row img { width: 28px; height: 28px; border-radius: 50%; background: rgba(255, 255, 255, 0.07); }
+  .ov-en-row span { font-family: var(--font-mono); font-size: 11.5px; min-width: 46px; text-align: right; }
+  .ov-en-row.full span { color: var(--gold-bright); font-weight: 700; }
+
   /* Route Mini-HUD */
   .ov-mini-route {
     width: 276px;
@@ -350,6 +367,7 @@
     <div class="hud-slot" id="hudMini" data-slot="mini"></div>
     <div class="hud-slot" id="hudNearby" data-slot="nearby"></div>
     <div class="hud-slot" id="hudChanges" data-slot="changes"></div>
+    <div class="hud-slot" id="hudEnergy" data-slot="energy"></div>
 
     <!-- Edit Mode Popup Selector Bar (shown while holding Caps Lock) -->
     <div class="hud-edit-menu" id="hudEditMenu"></div>
@@ -369,7 +387,7 @@ function miconUrl(id) { return `http://aaru-micon.localhost/${id}.webp`; }
 // ==================== SHARED STATE ====================
 let editMode = false;
 let lastSnap = null;
-const previewForced = { sync: false, wishkey: false, nearby: false, changes: false, mini: false, map: false };
+const previewForced = { sync: false, wishkey: false, nearby: false, changes: false, mini: false, energy: false, map: false };
 
 let lastSession = 0, syncHideAt = 0, lastDoneKey = '', lastBatchId = 0;
 let lastWishKeySeq = -1, wishKeyHideAt = 0;
@@ -413,6 +431,7 @@ function applyAllLayout() {
     mini: { left: 200, top: 20 },
     nearby: { left: 22, top: Math.max(220, h - 380) },
     changes: { left: 22, top: Math.max(380, h - 190) },
+    energy: { left: w - 220, top: Math.max(20, Math.round(h / 2) - 100) },
   };
   for (const [slot, def] of Object.entries(defaults)) {
     const el = document.querySelector(`.hud-slot[data-slot="${slot}"]`);
@@ -760,6 +779,7 @@ function renderEditMenu() {
     <button class="hud-em-btn ${previewForced.nearby ? 'on' : ''}" data-pv="nearby">Рядом с вами</button>
     <button class="hud-em-btn ${previewForced.changes ? 'on' : ''}" data-pv="changes">Лента лута</button>
     <button class="hud-em-btn ${previewForced.mini ? 'on' : ''}" data-pv="mini">Маршрут</button>
+    <button class="hud-em-btn ${previewForced.energy ? 'on' : ''}" data-pv="energy">Энергия отряда</button>
     <button class="hud-em-btn reset" id="hudResetPosBtn">Сбросить позиции</button>`;
   el.querySelectorAll('[data-pv]').forEach(btn => {
     btn.onclick = () => {
@@ -877,6 +897,23 @@ async function refreshHud() {
     miniEl.innerHTML = `<div class="ov-mini-route"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;"><strong>Этап 2 / 7 · Маршрут (превью)</strong><span style="font-family:var(--font-mono);font-size:11px;color:var(--gold-bright);">4/6 точ.</span></div><div class="ov-bar"><div class="ov-bar-fill" style="width:66%;"></div></div></div>`;
   } else { miniEl.innerHTML = ''; }
 
+  // 4b. Party energy, grouped by player (only when top-left minimap is visible)
+  const enEl = document.getElementById('hudEnergy');
+  const preview = editMode && previewForced.energy;
+  let party = inGameplay ? (snap.coop_energy || []) : [];
+  if (preview && !party.length) party = [{ uid: 0, player: null, name: '', icon: null, current: 42, most: 60 }];
+  const energyActive = (snap.show_coop_energy && party.length > 0) || preview;
+  let owner = null;
+  enEl.innerHTML = energyActive ? `<div class="ov-energy">${party.map(c => {
+    const head = c.uid === owner ? '' : `<div class="ov-en-player">${c.player ? `<span translate="no">${esc(c.player)}</span>` : '<span>Вы</span>'}</div>`;
+    owner = c.uid;
+    const share = c.most ? Math.min(100, c.current / c.most * 100) : 0;
+    return `${head}<div class="ov-en-row ${c.most && c.current >= c.most - 0.01 ? 'full' : ''}">
+      <img src="${iconUrl(c.icon)}" title="${esc(c.name)}" onerror="this.style.visibility='hidden'" />
+      <div class="ov-bar"><div class="ov-bar-fill" style="width:${share}%;"></div></div>
+      <span>${c.most ? `${Math.floor(c.current)}/${Math.round(c.most)}` : '—'}</span></div>`;
+  }).join('')}</div>` : '';
+
   // 5. Map Overlay Panel (only when top-left minimap is visible, or in Edit Mode)
   const showMapPanel = !bigMapOpen && (inGameplay || editMode) && !!snap.map_overlay_enabled;
   const mp = document.getElementById('ovMapPanel');
@@ -924,6 +961,7 @@ async function refreshHud() {
     || showMapPanel
     || bigMapMarks.length > 0
     || wishKeyActive
+    || energyActive
     || (inGameplay && (syncActive || activeChanges.length > 0 || (snap.nearby && snap.nearby.length > 0) || !!snap.active_route));
   if (shouldShow !== hudVisible) {
     hudVisible = shouldShow;
@@ -936,7 +974,7 @@ listen('aaru://overlay-edit', ev => {
   editMode = !!ev.payload;
   document.getElementById('hudRoot')?.classList.toggle('hud-edit-mode', editMode);
   if (!editMode) {
-    previewForced.sync = false; previewForced.wishkey = false; previewForced.nearby = false; previewForced.changes = false; previewForced.mini = false;
+    previewForced.sync = false; previewForced.wishkey = false; previewForced.nearby = false; previewForced.changes = false; previewForced.mini = false; previewForced.energy = false;
   }
   renderEditMenu();
   refreshHud();

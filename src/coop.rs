@@ -50,6 +50,8 @@ pub struct Talent {
 #[serde(default)]
 pub struct Character {
     pub avatar: u32,
+    /// The game's own number of this very character, which a change of equipment names.
+    pub guid: u64,
     pub level: u32,
     pub depot: u32,
     pub constellation: u32,
@@ -112,11 +114,76 @@ pub enum Event {
     Pings(Vec<(u32, u32)>),
     /// Characters standing in the world: whose, and as which entity.
     Team(Vec<(u32, u32, Character)>),
+    /// Everyone's characters taking part, all of them at once.
+    Party(Vec<(u32, u32, Character)>),
     /// New values of some stats of an entity.
     Stats(u32, BTreeMap<u32, f32>),
+    /// Something put on or taken off a character, named by the character's guid.
+    Equip { guid: u64, gear: Gear },
     Profile { player: Box<Player>, profile: Box<Profile> },
     /// The characters shown on a profile.
     Details(u32, Vec<Character>),
+}
+
+/// What one slot of a character now holds.
+#[derive(Debug, PartialEq)]
+pub enum Gear {
+    Weapon(Option<Weapon>),
+    /// Flower, plume, sands, goblet and circlet are 1 to 5.
+    Artifact(u32, Option<Artifact>),
+}
+
+/// The slot an artifact goes in, which its id tells.
+fn slot(id: u32) -> u32 {
+    match id / 10 % 10 {
+        4 => 1,
+        2 => 2,
+        5 => 3,
+        1 => 4,
+        3 => 5,
+        _ => 0,
+    }
+}
+
+fn weapon(w: &Fields) -> Weapon {
+    Weapon {
+        id: number(w, 3),
+        level: number(w, 5),
+        ascension: number(w, 6),
+        refine: pairs(w, 8).first().map_or(1, |(_, rank)| rank + 1),
+    }
+}
+
+fn artifact(a: &Fields) -> Artifact {
+    Artifact { id: number(a, 1), level: number(a, 3).saturating_sub(1), ..Artifact::default() }
+}
+
+/// A change of equipment: whose (14), which slot (15), and what is in it now (10 an
+/// artifact, 13 a weapon), neither if the slot was emptied.
+fn equip(body: &Fields) -> Option<Event> {
+    if body.iter().any(|(field, _)| !matches!(field, 5 | 10 | 13 | 14 | 15)) {
+        return None;
+    }
+    let guid = body.iter().find_map(|(f, v)| match v {
+        Value::Number(n) if *f == 14 && *n > u64::from(u32::MAX) => Some(*n),
+        _ => None,
+    })?;
+    let detail = |field| parts(body, field).next().and_then(fields);
+    let filled = body.iter().any(|(field, _)| *field == 5);
+    let gear = match number(body, 15) {
+        6 => match detail(13) {
+            Some(w) => Gear::Weapon(Some(weapon(&w))),
+            None if !filled => Gear::Weapon(None),
+            None => return None,
+        },
+        at @ 1..=5 => match detail(10) {
+            Some(a) => Gear::Artifact(at, Some(artifact(&a))),
+            None if !filled => Gear::Artifact(at, None),
+            None => return None,
+        },
+        _ => return None,
+    };
+    Some(Event::Equip { guid, gear })
 }
 
 fn world(body: &Fields) -> Option<Event> {
@@ -186,9 +253,12 @@ fn talents(list: &Fields, levels: u64, extras: u64) -> Vec<Talent> {
 fn team_member(entity: &Fields, avatar: &Fields) -> Option<(u32, u32, Character)> {
     let uid = number(avatar, 1);
     let id = number(avatar, 2);
-    let guid = avatar.iter().any(|(f, v)| *f == 3 && matches!(v, Value::Number(n) if *n > u64::from(u32::MAX)));
+    let guid = avatar.iter().find_map(|(f, v)| match v {
+        Value::Number(n) if *f == 3 && *n > u64::from(u32::MAX) => Some(*n),
+        _ => None,
+    })?;
     let depot = number(avatar, 6);
-    if !is_uid(uid) || !(10_000_000..10_001_000).contains(&id) || !guid || depot == 0 {
+    if !is_uid(uid) || !(10_000_000..10_001_000).contains(&id) || depot == 0 {
         return None;
     }
     let stats = stats(entity, 6);
@@ -200,22 +270,15 @@ fn team_member(entity: &Fields, avatar: &Fields) -> Option<(u32, u32, Character)
         .find(|p| number(p, 1) == 4001)
         .and_then(|p| parts(&p, 2).next().and_then(fields))
         .map_or(0, |value| number(&value, 2));
-    let weapon = parts(avatar, 8).next().and_then(fields).map(|w| Weapon {
-        id: number(&w, 3),
-        level: number(&w, 5),
-        ascension: number(&w, 6),
-        refine: pairs(&w, 8).first().map_or(1, |(_, rank)| rank + 1),
-    });
-    let artifacts = parts(avatar, 9)
-        .filter_map(fields)
-        .map(|a| Artifact { id: number(&a, 1), level: number(&a, 3).saturating_sub(1), ..Artifact::default() })
-        .collect();
+    let weapon = parts(avatar, 8).next().and_then(fields).map(|w| weapon(&w));
+    let artifacts = parts(avatar, 9).filter_map(fields).map(|a| artifact(&a)).collect();
     let obtained = number(avatar, 18);
     Some((
         uid,
         number(entity, 2),
         Character {
             avatar: id,
+            guid,
             level,
             depot,
             constellation: u32::try_from(packed(avatar, 7).len()).unwrap_or(0),
@@ -397,18 +460,30 @@ pub fn parse(message: &[u8]) -> Option<Event> {
         .or_else(|| profile(&body))
         .or_else(|| details(&body))
         .or_else(|| changes(&body))
+        .or_else(|| equip(&body))
     {
         return Some(event);
     }
     let mut found = Vec::new();
     team(&fields(message)?, 3, &mut found);
-    (!found.is_empty()).then_some(Event::Team(found))
+    // The list of the whole party holds its members (10) and at most a flag (13).
+    let whole = body.iter().all(|(field, _)| matches!(field, 10 | 13));
+    (!found.is_empty()).then(|| if whole { Event::Party(found) } else { Event::Team(found) })
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Book {
     pub visitors: BTreeMap<u32, Visitor>,
+}
+
+/// A character of someone's party, the own account's included.
+#[derive(Clone, Debug, Default)]
+pub struct Member {
+    pub uid: u32,
+    entity: u32,
+    pub avatar: u32,
+    stats: BTreeMap<u32, f32>,
 }
 
 /// What only matters while the game runs.
@@ -420,6 +495,9 @@ pub struct Live {
     pinged_at: i64,
     /// Whose character each entity of the world is.
     entities: BTreeMap<u32, (u32, u32)>,
+    party: Vec<Member>,
+    /// Goes up whenever something on screen is out of date, HP and energy aside.
+    revision: u64,
 }
 
 impl Live {
@@ -436,6 +514,9 @@ fn merge(known: &mut BTreeMap<u32, Character>, mut new: Character, now: i64) -> 
         known.insert(new.avatar, new);
         return true;
     };
+    if new.guid == 0 {
+        new.guid = old.guid;
+    }
     new.obtained = new.obtained.or(old.obtained);
     new.friendship = new.friendship.or(old.friendship);
     for artifact in &mut new.artifacts {
@@ -467,6 +548,18 @@ impl Book {
     pub fn apply(&mut self, live: &mut Live, event: Event, own: Option<u32>, now: i64) -> bool {
         let others = |uid: u32| Some(uid) != own;
         match event {
+            Event::Party(members) => {
+                live.party = members
+                    .iter()
+                    .map(|(uid, entity, c)| Member {
+                        uid: *uid,
+                        entity: *entity,
+                        avatar: c.avatar,
+                        stats: c.stats.clone(),
+                    })
+                    .collect();
+                self.apply(live, Event::Team(members), own, now)
+            }
             Event::Pings(pings) => {
                 for (uid, _) in &pings {
                     if let Some(visitor) = self.visitors.get_mut(uid) {
@@ -506,6 +599,11 @@ impl Book {
             }
             Event::Team(members) => {
                 let mut changed = false;
+                for (_, entity, character) in &members {
+                    if let Some(member) = live.party.iter_mut().find(|m| m.entity == *entity && m.avatar == character.avatar) {
+                        member.stats.clone_from(&character.stats);
+                    }
+                }
                 for (uid, entity, character) in members.into_iter().filter(|(uid, ..)| others(*uid)) {
                     live.entities.insert(entity, (uid, character.avatar));
                     let visitor = self.visitors.entry(uid).or_default();
@@ -516,18 +614,55 @@ impl Book {
                     visitor.last_seen = now;
                     changed |= merge(&mut visitor.characters, character, now);
                 }
+                live.revision += u64::from(changed);
                 changed
             }
             // Written down with whatever comes next: these arrive too often for more.
             Event::Stats(entity, values) => {
+                if let Some(member) = live.party.iter_mut().find(|m| m.entity == entity) {
+                    member.stats.extend(values.iter().map(|(id, value)| (*id, *value)));
+                }
                 if let Some((uid, avatar)) = live.entities.get(&entity)
                     && let Some(visitor) = self.visitors.get_mut(uid)
                     && let Some(character) = visitor.characters.get_mut(avatar)
                 {
+                    // HP and energy are drawn on their own, many times a fight.
+                    let shown = values.iter().any(|(id, value)| !(1000..1100).contains(id) && character.stats.get(id) != Some(value));
+                    live.revision += u64::from(shown);
                     character.stats.extend(values);
                     character.seen_at = now;
                 }
                 false
+            }
+            Event::Equip { guid, gear } => {
+                // A guid begins with the UID of whose it is.
+                let uid = u32::try_from(guid >> 32).unwrap_or(0);
+                let Some(character) = self
+                    .visitors
+                    .get_mut(&uid)
+                    .filter(|_| others(uid))
+                    .and_then(|v| v.characters.values_mut().find(|c| c.guid == guid))
+                else {
+                    return false;
+                };
+                let old = (character.weapon.clone(), character.artifacts.clone());
+                match gear {
+                    Gear::Weapon(weapon) => character.weapon = weapon,
+                    Gear::Artifact(at, mut new) => {
+                        if let Some(new) = &mut new
+                            && let Some(same) = character.artifacts.iter().find(|a| a.id == new.id && a.level == new.level)
+                        {
+                            *new = same.clone();
+                        }
+                        character.artifacts.retain(|a| slot(a.id) != at);
+                        character.artifacts.extend(new);
+                        character.artifacts.sort_by_key(|a| slot(a.id));
+                    }
+                }
+                character.seen_at = now;
+                let changed = old != (character.weapon.clone(), character.artifacts.clone());
+                live.revision += u64::from(changed);
+                changed
             }
             // Profiles and their characters are only kept for those met in co-op.
             Event::Profile { player, mut profile } => {
@@ -605,22 +740,62 @@ pub fn listing(path: &Path, now: i64) -> (Vec<Visitor>, BTreeMap<u32, u32>) {
     })
 }
 
-/// The pings, and current and maximum HP by player and character, of those in the world.
-pub fn live(path: &Path, now: i64) -> (BTreeMap<u32, u32>, BTreeMap<String, [f32; 2]>) {
+/// Current and most energy; the most is none for one without a burst bar.
+pub fn energy(stats: &BTreeMap<u32, f32>) -> (f32, f32) {
+    let get = |id: u32| stats.get(&id).copied().unwrap_or(0.0);
+    // The most energy is under 70 to 76 by element, what there is of it under 1000 to 1006.
+    (0..7).find(|e| get(70 + e) > 0.0).map_or((0.0, 0.0), |e| (get(1000 + e), get(70 + e)))
+}
+
+impl Member {
+    pub fn energy(&self) -> (f32, f32) {
+        energy(&self.stats)
+    }
+}
+
+/// The names of those met, and everyone's characters taking part now.
+pub fn party(path: &Path) -> (BTreeMap<u32, String>, Vec<Member>) {
+    with_state(path, |state| {
+        let names = state
+            .live
+            .party
+            .iter()
+            .filter_map(|m| Some((m.uid, state.book.visitors.get(&m.uid)?.player.name.clone())))
+            .collect();
+        (names, state.live.party.clone())
+    })
+}
+
+/// Current and maximum HP, then current and maximum energy.
+fn vitals(stats: &BTreeMap<u32, f32>) -> Option<[f32; 4]> {
+    let get = |id: u32| stats.get(&id).copied().unwrap_or(0.0);
+    let (energy, most) = energy(stats);
+    Some([get(1010), *stats.get(&2000)?, energy, most])
+}
+
+/// What of those in the world changes all the time.
+#[derive(Default)]
+pub struct Now {
+    pub pings: BTreeMap<u32, u32>,
+    /// HP and energy by player and character.
+    pub vitals: BTreeMap<String, [f32; 4]>,
+    pub revision: u64,
+}
+
+pub fn live(path: &Path, now: i64) -> Now {
     with_state(path, |state| {
         let pings = state.live.pings(now);
-        let health = state
+        let vitals = state
             .live
             .entities
             .values()
             .filter(|(uid, _)| pings.contains_key(uid))
             .filter_map(|(uid, avatar)| {
                 let stats = &state.book.visitors.get(uid)?.characters.get(avatar)?.stats;
-                let current = stats.get(&1010).copied().unwrap_or(0.0);
-                Some((format!("{uid}:{avatar}"), [current, *stats.get(&2000)?]))
+                Some((format!("{uid}:{avatar}"), vitals(stats)?))
             })
             .collect();
-        (pings, health)
+        Now { pings, vitals, revision: state.live.revision }
     })
 }
 
@@ -664,6 +839,36 @@ mod tests {
         put(&mut out, inner.len() as u64);
         out.extend_from_slice(inner);
         out
+    }
+
+    #[test]
+    fn a_change_of_equipment_reaches_the_character_it_names() {
+        let (mut book, mut live) = (Book::default(), Live::default());
+        book.apply(&mut live, parse(&world_of(&[(710_274_827, "alt")])).unwrap(), None, 1);
+        let guid = (710_274_827_u64 << 32) | 7;
+        let flower = Artifact { id: 89_544, level: 20, ..Artifact::default() };
+        let character = Character { avatar: 10_000_067, guid, artifacts: vec![flower], ..Character::default() };
+        book.apply(&mut live, Event::Team(vec![(710_274_827, 1, character)]), None, 2);
+        let circlet = [num(1, 75_533), num(3, 21)].concat();
+        let put_on = [num(3, 75_533), num(5, 9 << 32), msg(10, &circlet), num(14, guid), num(15, 5)].concat();
+        assert!(book.apply(&mut live, parse(&put_on).unwrap(), None, 3));
+        let ids = |book: &Book| book.visitors[&710_274_827].characters[&10_000_067].artifacts.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(&book), [89_544, 75_533]);
+        let taken_off = [num(14, guid), num(15, 1)].concat();
+        assert!(book.apply(&mut live, parse(&taken_off).unwrap(), None, 4));
+        assert_eq!(ids(&book), [75_533]);
+    }
+
+    #[test]
+    fn the_party_keeps_everyones_energy_the_own_included() {
+        let (mut book, mut live) = (Book::default(), Live::default());
+        let character = |avatar, energy| Character { avatar, stats: BTreeMap::from([(70, 60.0), (1000, energy)]), ..Character::default() };
+        let party = vec![(771_174_171, 1, character(10_000_089, 10.0)), (710_274_827, 2, character(10_000_032, 0.0))];
+        book.apply(&mut live, Event::Party(party), Some(771_174_171), 1);
+        book.apply(&mut live, Event::Stats(2, BTreeMap::from([(1000, 30.0)])), Some(771_174_171), 2);
+        let told: Vec<_> = live.party.iter().map(|m| (m.uid, m.energy())).collect();
+        assert_eq!(told, [(771_174_171, (10.0, 60.0)), (710_274_827, (30.0, 60.0))]);
+        assert!(!book.visitors.contains_key(&771_174_171));
     }
 
     fn player(uid: u64, name: &str) -> Vec<u8> {

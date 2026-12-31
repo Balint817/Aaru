@@ -106,6 +106,7 @@ function coopGo(page) {
   document.getElementById('coopList')?.scrollIntoView({ block: 'start' });
 }
 let coopClearAsked = false;
+let coopRevision = 0;
 let coopRemoveAsked = null;
 const coopOpen = new Set();
 
@@ -116,7 +117,8 @@ const coopImage = (name, type) => (name
 const coopDate = secs => new Date(secs * 1000)
   .toLocaleDateString(window.AaruI18n?.lang === 'en' ? 'en-GB' : 'ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
 
-const coopHealthHtml = hp => (hp ? `<span>HP сейчас:</span> ${Math.round(hp[0])} / ${Math.round(hp[1])}` : '');
+// [HP, most HP, energy, most energy]
+const coopHealthHtml = v => (v ? `<span>HP сейчас:</span> ${Math.round(v[0])} / ${Math.round(v[1])}${v[3] ? ` · <span>Энергия:</span> ${Math.floor(v[2])} / ${Math.round(v[3])}` : ''}` : '');
 
 const coopPingHtml = ms => (ms === undefined ? '' : `<span class="co-ping co-${Coop.pingClass(ms)}">${ms} <span>мс</span></span>`);
 
@@ -149,7 +151,7 @@ function coopCharacterHtml(uid, c) {
       <summary class="sub"><span>Артефакты и подробности</span></summary>
       ${artifacts || '<div class="sub">Нет артефактов</div>'}
       ${unknownRolls ? '<div class="sub">Основные и дополнительные характеристики артефактов видны, только если открыть персонажа в профиле.</div>' : ''}
-      <div class="sub">${c.from_profile ? '<span>Характеристики из профиля</span>' : '<span>Характеристики в мире, с учётом бонусов отряда</span>'}
+      <div class="sub">${c.from_profile ? '<span>Характеристики из профиля</span>' : '<span>Характеристики в мире, без еды, зелий и временных усилений</span>'}
         ${c.friendship ? ` · <span>дружба:</span> ${c.friendship}` : ''} · <span>записано:</span> <span translate="no">${coopDate(c.seen_at)}</span></div>
     </details>
   </div>`;
@@ -284,7 +286,12 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
   }, 5000);
   setInterval(async () => {
     if (typeof currentPage === 'undefined' || currentPage !== 'coop' || !coopData) return;
-    const { pings, health } = await invoke('get_coop_live');
+    const { pings, health, revision } = await invoke('get_coop_live');
+    // Gear or stats changed: no need to wait for the slower refresh.
+    if (revision !== coopRevision) {
+      coopRevision = revision;
+      await loadPageData('coop', false);
+    }
     coopData.pings = pings;
     coopData.health = health;
     document.querySelectorAll('#coopList [data-ping]').forEach(el => {

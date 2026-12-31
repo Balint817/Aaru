@@ -44,6 +44,9 @@ pub struct TauriSettings {
     pub hide_launcher: bool,
     pub show_capture_popup: bool,
     pub show_changes_popup: bool,
+    /// The energy of everyone's characters, over the game.
+    #[serde(default)]
+    pub show_coop_energy: bool,
     pub show_nearby_tracker: bool,
     pub on_game_map: bool,
     pub show_range: bool,
@@ -77,6 +80,7 @@ impl Default for TauriSettings {
             hide_launcher: true,
             show_capture_popup: true,
             show_changes_popup: true,
+            show_coop_energy: false,
             show_nearby_tracker: true,
             on_game_map: true,
             show_range: true,
@@ -193,6 +197,47 @@ struct OverlaySnapshotDto {
     minimap_visible: bool,
     game_map_open: bool,
     game_map_marks: Vec<GameMapMarkDto>,
+    show_coop_energy: bool,
+    coop_energy: Vec<CoopEnergyDto>,
+}
+
+#[derive(Serialize)]
+struct CoopEnergyDto {
+    uid: u32,
+    /// The nickname; none for the own account.
+    player: Option<String>,
+    name: String,
+    icon: Option<String>,
+    current: f32,
+    most: f32,
+}
+
+/// The energy of the party, in the game's order.
+fn coop_energy(own: Option<u32>, russian: bool) -> Vec<CoopEnergyDto> {
+    let Some(path) = crate::coop_path() else {
+        return Vec::new();
+    };
+    let (names, party) = crate::coop::party(&path);
+    let data = upgrade_store::data();
+    let live = live_data::current();
+    party
+        .iter()
+        .map(|member| {
+            let subject = character_subject(data, &live, member.avatar);
+            let (current, most) = member.energy();
+            let mine = Some(member.uid) == own;
+            CoopEnergyDto {
+                uid: member.uid,
+                player: (!mine).then(|| {
+                    names.get(&member.uid).filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| member.uid.to_string())
+                }),
+                name: subject.as_ref().map_or_else(|| format!("#{}", member.avatar), |c| c.name.get(russian).to_owned()),
+                icon: subject.map(|c| c.icon.clone()),
+                current,
+                most,
+            }
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -3906,10 +3951,10 @@ fn get_coop(backend: tauri::State<'_, Arc<Backend>>) -> serde_json::Value {
 /// Only what changes by the second: pings and HP.
 #[tauri::command]
 fn get_coop_live() -> serde_json::Value {
-    let (pings, health) = crate::coop_path()
+    let now = crate::coop_path()
         .map(|path| crate::coop::live(&path, chrono::Utc::now().timestamp()))
         .unwrap_or_default();
-    serde_json::json!({ "pings": pings, "health": health })
+    serde_json::json!({ "pings": now.pings, "health": now.vitals, "revision": now.revision })
 }
 
 #[tauri::command]
@@ -5368,6 +5413,8 @@ fn get_overlay_snapshot(backend: tauri::State<'_, Arc<Backend>>) -> OverlaySnaps
         minimap_visible,
         game_map_open,
         game_map_marks,
+        show_coop_energy: settings.show_coop_energy,
+        coop_energy: if settings.show_coop_energy && state.capturing { coop_energy(uid, russian) } else { Vec::new() },
     }
 }
 
