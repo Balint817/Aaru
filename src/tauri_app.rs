@@ -5454,6 +5454,7 @@ fn set_hud_visible(
     backend.hud_wants_visible.store(visible, Ordering::Relaxed);
     let in_front = backend.game_in_front.load(Ordering::Relaxed);
     let editing = backend.overlay_edit_mode.load(Ordering::Relaxed);
+    tracing::info!("overlay: wanted={visible} game_in_front={in_front} window={}", app.get_webview_window("hud").is_some());
     if let Some(win) = app.get_webview_window("hud") {
         if (visible && in_front) || editing {
             let _ = win.set_ignore_cursor_events(!editing);
@@ -6257,6 +6258,7 @@ pub fn run(
 
                         if in_front != last_in_front {
                             last_in_front = in_front;
+                            tracing::info!("overlay: game_in_front={in_front}");
                             hk_backend.game_in_front.store(in_front, Ordering::Relaxed);
                             if !in_front {
                                 if hold_active {

@@ -162,6 +162,8 @@ impl GameMap {
 
 fn set_minimap(shared: &Shared, notify: &Arc<dyn Fn() + Send + Sync>, visible: bool) {
     if shared.minimap_visible.swap(visible, Ordering::Relaxed) != visible {
+        // The popups over the game wait for the minimap: said, to tell why they are not there.
+        tracing::info!("overlay: minimap {}", if visible { "seen" } else { "not seen" });
         shared.version.fetch_add(1, Ordering::Relaxed);
         notify();
     }
