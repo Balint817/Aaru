@@ -76,7 +76,7 @@ function chatLineHtml(session, line) {
   const what = sticker === undefined
     ? `<span class="ch-text" translate="no">${chatTextHtml(session, line)}</span>`
     : chatData.stickers[sticker]
-      ? `<img class="ch-sticker" src="${iconUrl(chatData.stickers[sticker])}" alt="" loading="lazy" />`
+      ? `<img class="ch-sticker" src="${iconUrl(chatData.stickers[sticker])}" alt="" loading="lazy" onerror="this.outerHTML='<span class=sub><span>стикер</span> #${sticker}</span>'" />`
       : `<span class="sub"><span>стикер</span> #${sticker}</span>`;
   if (line.said.rank !== undefined) {
     return `<div class="ch-line ch-notice">${time} ${who} <span class="sub">достиг ранга приключений</span> <strong translate="no">${line.said.rank}</strong></div>`;

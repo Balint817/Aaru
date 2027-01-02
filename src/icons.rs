@@ -83,9 +83,7 @@ fn compress_icon_to_webp(raw: &[u8]) -> Option<Vec<u8>> {
 
 async fn download(client: &reqwest::Client, name: &str) -> Result<Vec<u8>> {
     // The teapot's furnishings and sets are kept in folders of their own.
-    let from_yatta = if name.starts_with("UI_EmotionIcon") {
-        format!("https://gi.yatta.moe/assets/UI/emoji/{name}.png")
-    } else if name.starts_with("UI_Homeworld_") {
+    let from_yatta = if name.starts_with("UI_Homeworld_") {
         format!("https://gi.yatta.moe/assets/UI/furniture/{name}.png")
     } else if name.starts_with("UI_Home_Suite_") {
         format!("https://gi.yatta.moe/assets/UI/furnitureSuite/{name}.png")
@@ -107,11 +105,16 @@ async fn download(client: &reqwest::Client, name: &str) -> Result<Vec<u8>> {
     } else {
         "items"
     };
-    let urls = [
+    let mut urls = vec![
         format!("https://enka.network/ui/{name}.png"),
         from_yatta,
         format!("https://api.lunaris.moe/data/assets/{folder}/{name}.webp"),
     ];
+    // Stickers are split between two folders, neither of which has all of them.
+    if name.starts_with("UI_EmotionIcon") {
+        urls.insert(2, format!("https://gi.yatta.moe/assets/UI/emoji/{name}.png"));
+        urls.push(format!("https://static.nanoka.cc/assets/gi/{name}.webp"));
+    }
 
     let mut last_error = anyhow!("no source");
     for url in urls {
