@@ -15,6 +15,8 @@ const Coop = (() => {
       if (f.friends && Boolean(p.friend) !== (f.friends === 'yes')) return false;
       if (f.platform && String(p.platform) !== f.platform) return false;
       if (!within(p.ar, f.arMin, f.arMax) || !within(p.wl, f.wlMin, f.wlMax) || !within(v.visits, f.visitsMin)) return false;
+      // Someone who only asked to join was never met.
+      if (f.last && !v.visits && v.requested_at) return false;
       if (f.last === 'older' && !(now - v.last_seen > 604800)) return false;
       if (f.last !== 'older' && num(f.last) !== null && !(now - v.last_seen <= num(f.last))) return false;
       if (f.profile && Boolean(v.profile) !== (f.profile === 'yes')) return false;
@@ -175,6 +177,12 @@ function coopProfileHtml(v) {
 function coopVisitorHtml(v, pings, now) {
   const player = v.player;
   const here = pings[player.uid] !== undefined;
+  // `onlyAsked`: asked to join and was never in the world.  `asked`: asked since last being there.
+  const onlyAsked = !here && !v.visits && Boolean(v.requested_at);
+  const asked = !here && v.requested_at && (onlyAsked || v.requested_at > v.last_seen)
+    ? `<span>просил войти:</span> ${playersAgo(v.requested_at, now)}` : '';
+  const met = onlyAsked ? ''
+    : `${here ? '<span class="pl-online">сейчас в мире</span>' : `<span>был в мире:</span> ${playersAgo(v.last_seen, now)}`}`;
   const shown = v.showcase.map(c => `<div class="co-shown">${coopImage(c.icon, 'co-small')}
     <span><span translate="no">${esc(c.name)}</span> <span class="sub">Lv ${c.level} · C${c.constellation ?? '?'}</span></span></div>`).join('');
   return `<div class="card co-card">
@@ -185,9 +193,9 @@ function coopVisitorHtml(v, pings, now) {
           ${player.ar ? `<span class="sub">AR ${player.ar} · WL ${player.wl}</span>` : ''}
           ${player.platform ? `<span class="sub">${Players.PLATFORMS[player.platform] || 'другая платформа'}</span>` : ''}</div>
         ${player.signature ? `<div class="sub" translate="no">${esc(player.signature)}</div>` : ''}
-        <div class="sub">${here ? '<span class="pl-online">сейчас в мире</span>' : `<span>был в мире:</span> ${playersAgo(v.last_seen, now)}`}
+        <div class="sub">${[asked, met].filter(Boolean).join(' · ')}
           <span data-ping="${player.uid}">${coopPingHtml(pings[player.uid])}</span>
-          · <span>встреч:</span> ${v.visits} · <span>впервые:</span> <span translate="no">${coopDate(v.first_seen)}</span></div>
+          ${onlyAsked ? '' : `· <span>встреч:</span> ${v.visits} · <span>впервые:</span> <span translate="no">${coopDate(v.first_seen)}</span>`}</div>
       </div>
       <div class="pl-side">
         <button class="btn btn-sm btn-primary" onclick="playersCopy(${player.uid})">Копировать UID</button>

@@ -85,6 +85,7 @@
  "детали персонажей скрыты": "character details hidden",
  "сейчас в мире": "in the world now",
  "был в мире:": "last in world:",
+ "просил войти:": "asked to join:",
  "встреч:": "meetings:",
  "впервые:": "first met:",
  "Получен:": "Obtained:",

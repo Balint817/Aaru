@@ -202,7 +202,8 @@ fn world(body: &Fields) -> Option<Event> {
 }
 
 fn request(body: &Fields) -> Option<Event> {
-    let [(1, Value::Bytes(inner)), (4, Value::Number(_))] = body.as_slice() else {
+    // The number after the player is left out when it is zero.
+    let ([(1, Value::Bytes(inner))] | [(1, Value::Bytes(inner)), (4, Value::Number(_))]) = body.as_slice() else {
         return None;
     };
     entry(inner).map(Event::Request)
@@ -700,7 +701,8 @@ impl Book {
                     return false;
                 }
                 let visitor = self.visitors.entry(player.uid).or_default();
-                seen(visitor, player, now);
+                // Asking is not being there: when they were seen stays as it was.
+                visitor.player = player;
                 visitor.requested_at = Some(now);
                 true
             }
@@ -859,7 +861,10 @@ pub fn listing(path: &Path, now: i64) -> (Vec<Visitor>, BTreeMap<u32, u32>) {
     with_state(path, |state| {
         let pings = state.live.pings(now);
         let mut all: Vec<Visitor> = state.book.visitors.values().cloned().collect();
-        all.sort_by_key(|v| (!pings.contains_key(&v.player.uid), std::cmp::Reverse(v.last_seen), v.player.uid));
+        all.sort_by_key(|v| {
+            let latest = v.last_seen.max(v.requested_at.unwrap_or(0));
+            (!pings.contains_key(&v.player.uid), std::cmp::Reverse(latest), v.player.uid)
+        });
         (all, pings)
     })
 }
@@ -1032,6 +1037,19 @@ mod tests {
         }
         assert_eq!(book.visitors.len(), 1);
         assert_eq!(book.visitors[&710_274_827].visits, 2);
+    }
+
+    #[test]
+    fn asking_to_join_is_not_a_visit() {
+        let (mut book, mut live) = (Book::default(), Live::default());
+        let asks = msg(1, &player(710_274_827, "alt"));
+        book.apply(&mut live, parse(&asks).unwrap(), Some(771_174_171), 5);
+        let visitor = &book.visitors[&710_274_827];
+        assert_eq!((visitor.visits, visitor.first_seen, visitor.last_seen, visitor.requested_at), (0, 0, 0, Some(5)));
+        let together = world_of(&[(771_174_171, "me"), (710_274_827, "alt")]);
+        book.apply(&mut live, parse(&together).unwrap(), Some(771_174_171), 9);
+        let visitor = &book.visitors[&710_274_827];
+        assert_eq!((visitor.visits, visitor.first_seen, visitor.last_seen), (1, 9, 9));
     }
 
     #[test]

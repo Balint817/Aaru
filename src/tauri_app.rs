@@ -4109,7 +4109,7 @@ fn get_players(backend: tauri::State<'_, Arc<Backend>>) -> serde_json::Value {
                 }
                 value["profile"] = serde_json::json!(profile);
             }
-            if let Some(visitor) = met.get(&player.uid) {
+            if let Some(visitor) = met.get(&player.uid).filter(|v| v.visits > 0 || v.requested_at.is_none()) {
                 value["met"] = serde_json::json!({ "visits": visitor.visits, "last_seen": visitor.last_seen });
             }
             value
