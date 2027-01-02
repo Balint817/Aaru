@@ -27,6 +27,8 @@ pub enum Said {
     Sticker(u32),
     Joined,
     Left,
+    /// Someone there reached this Adventure Rank.
+    Rank(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,11 +56,19 @@ pub struct Session {
     pub ended: bool,
     /// Everyone who was there, by UID, with the name if the game told it.
     pub members: BTreeMap<u32, String>,
+    /// The Adventure Rank of each as last told, to notice a new one.
+    pub ranks: BTreeMap<u32, u32>,
     pub lines: Vec<Line>,
 }
 
 impl Session {
     /// Whether anyone said anything.
+    fn rank(&mut self, uid: u32, ar: u32, now: i64) {
+        if ar != 0 && self.ranks.insert(uid, ar).is_some_and(|old| ar > old) {
+            self.lines.push(Line { at: now, uid, channel: 0, said: Said::Rank(ar), mention: None });
+        }
+    }
+
     fn spoken(&self) -> bool {
         self.lines.iter().any(|line| matches!(line.said, Said::Text(_) | Said::Sticker(_)))
     }
@@ -140,10 +150,22 @@ impl Log {
                     if !entry.player.name.is_empty() {
                         name.clone_from(&entry.player.name);
                     }
+                    session.rank(entry.player.uid, entry.player.ar, now);
                 }
                 true
             }
             Event::World(_) => self.close() || closed,
+            // News of someone there; it neither begins nor ends a session.
+            Event::Update(entries) => match self.sessions.last_mut().filter(|s| !s.ended) {
+                Some(session) => {
+                    session.last = now;
+                    for entry in entries {
+                        session.rank(entry.player.uid, entry.player.ar, now);
+                    }
+                    true
+                }
+                None => closed,
+            },
             Event::Pings(pings) if pings.len() > 1 => {
                 // Pings come all the time; once a minute is enough to remember.
                 match self.sessions.last_mut().filter(|s| !s.ended && now - s.last >= 60) {
@@ -294,6 +316,16 @@ mod tests {
         let said = [num(5, 771_174_171), chat(710_274_827, AT, msg(1822, b"@AAA asd"))].concat();
         let line = parse(&message(&said, None)).unwrap();
         assert_eq!((line.uid, line.mention, line.said), (710_274_827, Some(771_174_171), Said::Text("@AAA asd".into())));
+    }
+
+    #[test]
+    fn a_new_rank_is_noted_once() {
+        let mut session = Session::default();
+        session.rank(710_274_827, 30, 1);
+        session.rank(710_274_827, 31, 2);
+        session.rank(710_274_827, 31, 3);
+        assert_eq!(session.lines.len(), 1);
+        assert_eq!((session.lines[0].at, &session.lines[0].said), (2, &Said::Rank(31)));
     }
 
     #[test]

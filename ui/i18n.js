@@ -20,6 +20,7 @@
  "Ничего не найдено.": "Nothing found.",
  "вошёл в мир": "joined the world",
  "вышел из мира": "left the world",
+"достиг ранга приключений": "reached Adventure Rank",
  "идёт сейчас": "ongoing",
  "сообщений:": "messages:",
  "Переписка": "Messages",

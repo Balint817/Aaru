@@ -48,6 +48,16 @@ function chatRemove(id) {
   invoke('remove_chat', { ids: [id] }).then(() => loadPageData('chat', true));
 }
 
+// The "@name" of a mention stands out, wherever in the message it is.
+function chatTextHtml(session, line) {
+  const text = line.said.text;
+  const name = line.mention && session.members[line.mention];
+  const at = name ? text.indexOf(`@${name}`) : -1;
+  if (at < 0) return esc(text);
+  const end = at + name.length + 1;
+  return `${esc(text.slice(0, at))}<span class="ch-at">${esc(text.slice(at, end))}</span>${esc(text.slice(end))}`;
+}
+
 function chatLineHtml(session, line) {
   const own = line.uid === chatData.own;
   const who = `<strong class="ch-name${own ? ' ch-own' : ''}" translate="no">${esc(chatName(session, line.uid))}</strong>`;
@@ -58,10 +68,13 @@ function chatLineHtml(session, line) {
   const tag = line.channel ? `<span class="pill ch-channel">${CHAT_CHANNELS[line.channel] || `<span>Канал</span> ${line.channel}`}</span>` : '';
   const sticker = line.said.sticker;
   const what = sticker === undefined
-    ? `<span class="ch-text" translate="no">${esc(line.said.text)}</span>`
+    ? `<span class="ch-text" translate="no">${chatTextHtml(session, line)}</span>`
     : chatData.stickers[sticker]
       ? `<img class="ch-sticker" src="${iconUrl(chatData.stickers[sticker])}" alt="" loading="lazy" />`
       : `<span class="sub"><span>стикер</span> #${sticker}</span>`;
+  if (line.said.rank !== undefined) {
+    return `<div class="ch-line ch-notice">${time} ${who} <span class="sub">достиг ранга приключений</span> <strong translate="no">${line.said.rank}</strong></div>`;
+  }
   const mine = line.mention && line.mention === chatData.own ? ' ch-mention' : '';
   return `<div class="ch-line${mine}">${time} ${tag} ${who} ${what}</div>`;
 }
@@ -69,7 +82,7 @@ function chatLineHtml(session, line) {
 function chatSessionHtml(s) {
   const members = Object.keys(s.members).map(Number).filter(uid => uid !== chatData.own)
     .map(uid => `<span class="ch-member">${coopImage(chatData.pictures[uid], 'co-small')}<span translate="no">${esc(chatName(s, uid))}</span> <span class="sub">${uid}</span></span>`).join('');
-  const said = s.lines.filter(l => l.said !== 'joined' && l.said !== 'left').length;
+  const said = s.lines.filter(l => l.said !== 'joined' && l.said !== 'left' && l.said.rank === undefined).length;
   // A search opens what it found.
   const open = chatOpen.has(s.id) || chatQuery.trim() || !s.ended;
   const asked = chatRemoveAsked === s.id;

@@ -2894,7 +2894,8 @@ button.pl-blocked-toggle, button.pl-blocked-uid { cursor: pointer; border: 1px s
 .ch-time { font-variant-numeric: tabular-nums; }
 .ch-notice { opacity: .7; }
 .ch-own { color: var(--gold); }
-.ch-mention { border-left: 2px solid var(--gold); padding-left: 6px; }
+.ch-mention { border-left: 2px solid var(--gold); background: color-mix(in srgb, var(--gold) 12%, transparent); border-radius: 4px; padding: 3px 6px; }
+.ch-at { color: var(--gold); background: color-mix(in srgb, var(--gold) 18%, transparent); border-radius: 4px; padding: 0 4px; font-weight: 600; }
 .ch-text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .ch-sticker { width: 64px; height: 64px; object-fit: contain; }
 .ch-member { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; }
