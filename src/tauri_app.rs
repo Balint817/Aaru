@@ -3942,6 +3942,7 @@ fn get_coop(backend: tauri::State<'_, Arc<Backend>>) -> serde_json::Value {
                 "last_seen": visitor.last_seen,
                 "visits": visitor.visits,
                 "requested_at": visitor.requested_at,
+                "mark": visitor.mark,
                 "profile": visitor.profile,
                 "characters": characters,
                 "showcase": showcase,
@@ -3964,6 +3965,12 @@ fn get_coop_live() -> serde_json::Value {
 fn remove_coop(uids: Vec<u32>) -> Result<(), String> {
     let path = crate::coop_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
     crate::coop::remove(&path, &uids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn mark_coop(uid: u32, on: bool, minutes: Option<u32>) -> Result<(), String> {
+    let path = crate::coop_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
+    crate::coop::mark(&path, uid, on, minutes, chrono::Utc::now().timestamp()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -6662,6 +6669,7 @@ pub fn run(
             remove_chat,
             clear_coop,
             remove_coop,
+            mark_coop,
             get_blacklist,
             clear_players,
             remove_players,

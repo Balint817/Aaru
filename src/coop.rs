@@ -91,6 +91,13 @@ pub struct Profile {
     pub showcase: Vec<Shown>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mark {
+    /// When the mark lapses; none stays until taken off.
+    pub until: Option<i64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Visitor {
@@ -100,6 +107,8 @@ pub struct Visitor {
     /// How often the player turned up in the same world.
     pub visits: u32,
     pub requested_at: Option<i64>,
+    /// Set by hand to keep track of someone.
+    pub mark: Option<Mark>,
     pub profile: Option<Profile>,
     pub characters: BTreeMap<u32, Character>,
 }
@@ -641,6 +650,22 @@ fn seen(visitor: &mut Visitor, player: Player, now: i64) {
 }
 
 impl Book {
+    /// Marks someone, for `minutes` or for good, or takes the mark off.
+    pub fn mark(&mut self, uid: u32, on: bool, minutes: Option<u32>, now: i64) {
+        if let Some(visitor) = self.visitors.get_mut(&uid) {
+            visitor.mark = on.then(|| Mark { until: minutes.map(|minutes| now + i64::from(minutes) * 60) });
+        }
+    }
+
+    /// Takes off the marks whose time is up.
+    fn lapse_marks(&mut self, now: i64) {
+        for visitor in self.visitors.values_mut() {
+            if visitor.mark.and_then(|mark| mark.until).is_some_and(|until| until <= now) {
+                visitor.mark = None;
+            }
+        }
+    }
+
     /// Takes in an event.  Says whether the book needs writing down.
     pub fn apply(&mut self, live: &mut Live, event: Event, own: Option<u32>, now: i64) -> bool {
         let others = |uid: u32| Some(uid) != own;
@@ -860,6 +885,7 @@ pub fn record(path: &Path, event: Event, own: Option<u32>, now: i64) -> std::io:
 pub fn listing(path: &Path, now: i64) -> (Vec<Visitor>, BTreeMap<u32, u32>) {
     with_state(path, |state| {
         let pings = state.live.pings(now);
+        state.book.lapse_marks(now);
         let mut all: Vec<Visitor> = state.book.visitors.values().cloned().collect();
         all.sort_by_key(|v| {
             let latest = v.last_seen.max(v.requested_at.unwrap_or(0));
@@ -940,6 +966,13 @@ pub fn live(path: &Path, now: i64) -> Now {
 pub fn remove(path: &Path, uids: &[u32]) -> std::io::Result<()> {
     with_state(path, |state| {
         state.book.visitors.retain(|uid, _| !uids.contains(uid));
+        save(path, &state.book)
+    })
+}
+
+pub fn mark(path: &Path, uid: u32, on: bool, minutes: Option<u32>, now: i64) -> std::io::Result<()> {
+    with_state(path, |state| {
+        state.book.mark(uid, on, minutes, now);
         save(path, &state.book)
     })
 }
@@ -1050,6 +1083,24 @@ mod tests {
         book.apply(&mut live, parse(&together).unwrap(), Some(771_174_171), 9);
         let visitor = &book.visitors[&710_274_827];
         assert_eq!((visitor.visits, visitor.first_seen, visitor.last_seen), (1, 9, 9));
+    }
+
+    #[test]
+    fn marks_outlast_visits_and_lapse_when_temporary() {
+        let (mut book, mut live) = (Book::default(), Live::default());
+        let together = world_of(&[(771_174_171, "me"), (710_274_827, "alt")]);
+        book.apply(&mut live, parse(&together).unwrap(), Some(771_174_171), 1);
+        book.mark(710_274_827, true, Some(10), 100);
+        book.apply(&mut live, parse(&together).unwrap(), Some(771_174_171), 101);
+        book.lapse_marks(699);
+        assert_eq!(book.visitors[&710_274_827].mark, Some(Mark { until: Some(700) }));
+        book.lapse_marks(700);
+        assert_eq!(book.visitors[&710_274_827].mark, None);
+        book.mark(710_274_827, true, None, 100);
+        book.lapse_marks(i64::MAX);
+        assert_eq!(book.visitors[&710_274_827].mark, Some(Mark { until: None }));
+        book.mark(710_274_827, false, None, 100);
+        assert_eq!(book.visitors[&710_274_827].mark, None);
     }
 
     #[test]

@@ -2899,3 +2899,5 @@ button.pl-blocked-toggle, button.pl-blocked-uid { cursor: pointer; border: 1px s
 .ch-text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .ch-sticker { width: 64px; height: 64px; object-fit: contain; }
 .ch-member { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; }
+.co-marked { border-color: var(--gold); }
+.co-mark { color: var(--gold); }

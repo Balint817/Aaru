@@ -12,6 +12,7 @@ const Coop = (() => {
     const found = named(visitors).filter(v => {
       const p = v.player;
       if (!born(p.birthday || v.profile?.birthday)) return false;
+      if (f.marked && Boolean(v.mark) !== (f.marked === 'yes')) return false;
       if (f.friends && Boolean(p.friend) !== (f.friends === 'yes')) return false;
       if (f.platform && String(p.platform) !== f.platform) return false;
       if (!within(p.ar, f.arMin, f.arMax) || !within(p.wl, f.wlMin, f.wlMax) || !within(v.visits, f.visitsMin)) return false;
@@ -47,7 +48,7 @@ let coopQuery = '';
 let coopPage = 1;
 const COOP_PAGE_SIZE = 10;
 const COOP_DEFAULTS = {
-  friends: '', platform: '', arMin: '', arMax: '', wlMin: '', wlMax: '', visitsMin: '', last: '', profile: '',
+  marked: '', friends: '', platform: '', arMin: '', arMax: '', wlMin: '', wlMax: '', visitsMin: '', last: '', profile: '',
   details: '', account: false, here: false, sort: '', reverse: false,
   bornFromMonth: '', bornFromDay: '', bornToMonth: '', bornToDay: '',
 };
@@ -185,11 +186,17 @@ function coopVisitorHtml(v, pings, now) {
     : `${here ? '<span class="pl-online">сейчас в мире</span>' : `<span>был в мире:</span> ${playersAgo(v.last_seen, now)}`}`;
   const shown = v.showcase.map(c => `<div class="co-shown">${coopImage(c.icon, 'co-small')}
     <span><span translate="no">${esc(c.name)}</span> <span class="sub">Lv ${c.level} · C${c.constellation ?? '?'}</span></span></div>`).join('');
-  return `<div class="card co-card">
+  const mark = !v.mark ? ''
+    : `<span class="pill co-mark"><span>★ <span>отмечен</span>${v.mark.until ? `: <span>ещё</span> ${Math.max(1, Math.ceil((v.mark.until - now) / 60))} <span>мин</span>` : ''}</span></span>`;
+  const markButtons = v.mark
+    ? `<button class="btn btn-sm btn-ghost" onclick="coopMark(${player.uid}, false)">Снять метку</button>`
+    : `<button class="btn btn-sm btn-ghost" onclick="coopMark(${player.uid}, true, 10)">☆ <span>Отметить на 10 минут</span></button>
+        <button class="btn btn-sm btn-ghost" onclick="coopMark(${player.uid}, true)">☆ <span>Отметить навсегда</span></button>`;
+  return `<div class="card co-card${v.mark ? ' co-marked' : ''}">
     <div class="co-head">
       ${coopImage(v.picture, 'pl-picture')}
       <div class="home-main">
-        <div class="pl-line"><strong translate="no">${esc(player.name || '?')}</strong>${player.nickname ? `<span class="sub" translate="no">(${esc(player.nickname)})</span>` : ''}<span class="pl-uid">${player.uid}</span>
+        <div class="pl-line"><strong translate="no">${esc(player.name || '?')}</strong>${player.nickname ? `<span class="sub" translate="no">(${esc(player.nickname)})</span>` : ''}<span class="pl-uid">${player.uid}</span>${mark}
           ${player.ar ? `<span class="sub">AR ${player.ar} · WL ${player.wl}</span>` : ''}
           ${player.platform ? `<span class="sub">${Players.PLATFORMS[player.platform] || 'другая платформа'}</span>` : ''}</div>
         ${player.signature ? `<div class="sub" translate="no">${esc(player.signature)}</div>` : ''}
@@ -199,6 +206,7 @@ function coopVisitorHtml(v, pings, now) {
       </div>
       <div class="pl-side">
         <button class="btn btn-sm btn-primary" onclick="playersCopy(${player.uid})">Копировать UID</button>
+        ${markButtons}
         ${coopRemoveButton(String(player.uid), `coopRemoveOne(${player.uid})`, '<span>Удалить</span>')}
       </div>
     </div>
@@ -259,6 +267,7 @@ function renderCoop() {
       ${number('wlMin', 'WL от', 50)} ${number('wlMax', 'WL до', 50)}
       ${number('visitsMin', 'Встреч от')}
       ${select('last', 'Был в мире', [['', 'когда угодно'], [3600, 'за час'], [86400, 'за сутки'], [604800, 'за неделю'], ['older', 'больше недели назад']])}
+      ${select('marked', 'Метка', [['', 'все'], ['yes', 'отмеченные'], ['no', 'без метки']])}
       ${select('friends', 'Друзья', [['', 'неважно'], ['yes', 'только друзья'], ['no', 'без друзей']])}
       ${select('platform', 'Платформа', [['', 'любая'], ['3', 'ПК'], ['2', 'Android'], ['1', 'iOS']])}
       ${select('profile', 'Профиль', [['', 'неважно'], ['yes', 'открывался'], ['no', 'не открывался']])}
@@ -274,6 +283,11 @@ function renderCoop() {
     </div></div>
     <div id="coopList"></div>`;
   renderCoopList();
+}
+
+async function coopMark(uid, on, minutes = null) {
+  await invoke('mark_coop', { uid, on, minutes });
+  await loadPageData('coop', true);
 }
 
 async function coopClear() {
