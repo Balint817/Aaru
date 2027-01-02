@@ -158,7 +158,15 @@ pub fn parse(message: &[u8]) -> Option<Line> {
         return None;
     }
     let mention = Some(number(&chat, 5)).filter(|uid| is_uid(*uid));
-    Some(Line { at, uid, channel: number(&body, 4), said, mention })
+    let line = Line { at, uid, channel: number(&body, 4), said, mention };
+    (!line.side_notice()).then_some(line)
+}
+
+impl Line {
+    /// Someone joining or leaving another channel than the world's, which is not them entering it.
+    fn side_notice(&self) -> bool {
+        self.channel != 0 && matches!(self.said, Said::Joined | Said::Left)
+    }
 }
 
 impl Log {
@@ -323,6 +331,9 @@ pub fn record_line(path: &Path, line: Line, own: Option<u32>, now: i64) -> std::
 /// The sessions of an account where something was said, the latest first.
 pub fn sessions(path: &Path, own: Option<u32>, now: i64) -> Vec<Session> {
     with_log(path, |log| {
+        // The own name is not always told within a session, so any session may supply it.
+        let names: BTreeMap<u32, &String> =
+            log.sessions.iter().flat_map(|s| &s.members).filter(|(_, n)| !n.is_empty()).map(|(uid, n)| (*uid, n)).collect();
         log.sessions
             .iter()
             .rev()
@@ -331,6 +342,13 @@ pub fn sessions(path: &Path, own: Option<u32>, now: i64) -> Vec<Session> {
                 let mut s = Session { ended: s.ended || now - s.last > IDLE_SECS, ..s.clone() };
                 // Lines are kept as they arrived, which need not be the order they were said in.
                 s.lines.sort_by_key(|line| line.at);
+                // Earlier versions kept these.
+                s.lines.retain(|line| !line.side_notice());
+                for (uid, name) in &mut s.members {
+                    if let Some(known) = names.get(uid).filter(|_| name.is_empty()) {
+                        name.clone_from(known);
+                    }
+                }
                 s
             })
             .collect()
@@ -461,5 +479,12 @@ mod tests {
         log.say(line(5, Said::Text("b".into())), own, 1000);
         log.say(line(6, Said::Text("c".into())), own, 5000);
         assert_eq!(log.sessions.len(), 3);
+    }
+
+    #[test]
+    fn joining_another_channel_is_not_entering_the_world() {
+        let notice = chat(771_174_171, AT, msg(1629, &num(12, 1)));
+        assert!(parse(&message(&notice, None)).is_some());
+        assert!(parse(&message(&notice, Some(12))).is_none());
     }
 }
