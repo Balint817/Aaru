@@ -971,6 +971,10 @@ impl Monitor {
                     if let Some(chat) = crate::chat_path() {
                         let kept = match &event {
                             Some(event) => Some(crate::chat::record_world(&chat, event, own, now)),
+                            None if let Some(uid) = crate::chat::parse_removed(command.command_id, data) => {
+                                crate::chat::record_removed(&chat, uid, now);
+                                None
+                            }
                             None => match crate::chat::parse_quit(command.command_id, data) {
                                 Some(why) => Some(crate::chat::record_quit(&chat, why, own, now)),
                                 None => crate::chat::parse(data).map(|line| crate::chat::record_line(&chat, line, own, now)),

@@ -23,6 +23,7 @@
 "хост исключил вас из мира": "the host removed you from the world",
 "хост завершил совместную игру": "the host ended co-op",
 "вы покинули мир": "you left the world",
+"исключён хостом из мира": "was removed by the host",
 "достиг ранга приключений": "reached Adventure Rank",
  "идёт сейчас": "ongoing",
  "сообщений:": "messages:",

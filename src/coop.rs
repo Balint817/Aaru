@@ -118,7 +118,7 @@ pub enum Event {
     Team(Vec<(u32, u32, Character)>),
     /// Everyone's characters taking part, all of them at once.
     Party(Vec<(u32, u32, Character)>),
-    /// Characters picked for a challenge (Stygian Onslaught), whose they are.  They are told
+    /// Characters picked for a challenge (Stygian Onslaught or a domain), whose they are.  They are told
     /// with their stats but without their gear, and need never appear in the world.
     Lineup(Vec<(u32, Character)>),
     /// New values of some stats of an entity.
@@ -323,33 +323,64 @@ fn team(list: &Fields, depth: u32, out: &mut Vec<(u32, u32, Character)>) {
 fn picked(bytes: &[u8]) -> Option<Character> {
     let list = fields(bytes)?;
     let info = parts(&list, 3).next().and_then(fields)?;
-    let guid = list.iter().find_map(|(f, v)| match v {
-        Value::Number(n) if *f == 1 && *n > u64::from(u32::MAX) => Some(*n),
+    avatar(number(&list, 2), large(&list, 1)?, &info)
+}
+
+/// A number too large to be anything but a guid.
+fn large(list: &Fields, field: u64) -> Option<u64> {
+    list.iter().find_map(|(f, v)| match v {
+        Value::Number(n) if *f == field && *n > u64::from(u32::MAX) => Some(*n),
         _ => None,
-    })?;
-    let id = number(&list, 2);
-    let depot = number(&info, 11);
-    let stats = stats(&info, 7);
-    if !(10_000_000..10_001_000).contains(&id) || number(&info, 1) != id || depot == 0 || stats.is_empty() {
+    })
+}
+
+/// A character as the game tells its own: id (1), guid (2), level (3), stats (7), depot (11)...
+fn avatar(id: u32, guid: u64, info: &Fields) -> Option<Character> {
+    let depot = number(info, 11);
+    let stats = stats(info, 7);
+    if !(10_000_000..10_001_000).contains(&id) || number(info, 1) != id || depot == 0 || stats.is_empty() {
         return None;
     }
-    let level = parts(&info, 3)
+    let level = parts(info, 3)
         .filter_map(fields)
         .find(|p| number(p, 1) == 4001)
         .and_then(|p| parts(&p, 2).next().and_then(fields))
         .map_or(0, |value| number(&value, 2));
-    let obtained = number(&info, 23);
+    let obtained = number(info, 23);
     Some(Character {
         avatar: id,
         guid,
         level,
         depot,
-        constellation: u32::try_from(packed(&info, 6).len()).unwrap_or(0),
+        constellation: u32::try_from(packed(info, 6).len()).unwrap_or(0),
         stats,
-        talents: talents(&info, 15, 17),
+        talents: talents(info, 15, 17),
         obtained: (obtained > 1_500_000_000).then_some(i64::from(obtained)),
         ..Character::default()
     })
+}
+
+/// The team screen of a domain in co-op: a slot each (13), with whose it is (5) and the
+/// character in it (6), if any.
+fn slots(body: &Fields) -> Option<Event> {
+    if body.iter().any(|(field, _)| !matches!(field, 1 | 2 | 8 | 11 | 13)) {
+        return None;
+    }
+    let mut found = Vec::new();
+    for bytes in parts(body, 13) {
+        let slot = fields(bytes)?;
+        let uid = number(&slot, 5);
+        if !is_uid(uid) {
+            return None;
+        }
+        if let Some(info) = parts(&slot, 6).next().and_then(fields)
+            && let Some(guid) = large(&info, 2)
+            && let Some(character) = avatar(number(&info, 1), guid, &info)
+        {
+            found.push((uid, character));
+        }
+    }
+    (!found.is_empty()).then_some(Event::Lineup(found))
 }
 
 /// The lineups of a challenge: for each player their UID (1) and their picks (2, each 1).
@@ -525,6 +556,7 @@ pub fn parse(message: &[u8]) -> Option<Event> {
         .or_else(|| changes(&body))
         .or_else(|| equip(&body))
         .or_else(|| lineup(&body))
+        .or_else(|| slots(&body))
     {
         return Some(event);
     }

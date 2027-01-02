@@ -65,6 +65,9 @@ function chatLineHtml(session, line) {
   const own = line.uid === chatData.own;
   const who = `<strong class="ch-name${own ? ' ch-own' : ''}" translate="no">${esc(chatName(session, line.uid))}</strong>`;
   const time = `<span class="sub ch-time" translate="no">${chatTime(line.at)}</span>`;
+  if (line.said === 'removed') {
+    return `<div class="ch-line ch-notice">${time} ${who} <span class="sub">исключён хостом из мира</span></div>`;
+  }
   if (line.said === 'joined' || line.said === 'left') {
     return `<div class="ch-line ch-notice">${time} ${who} <span class="sub">${line.said === 'joined' ? 'вошёл в мир' : 'вышел из мира'}</span></div>`;
   }

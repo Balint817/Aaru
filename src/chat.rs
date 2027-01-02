@@ -22,6 +22,11 @@ const LATE_SECS: i64 = 60;
 /// to tell it apart by, so unlike the rest it is known by its command id, which a game update
 /// may change.
 const CMD_QUIT: u16 = 2718;
+/// The notice that the host removed someone, by UID (6) from the host's world (9).  It is also
+/// sent for each guest when the host ends co-op.
+const CMD_REMOVED: u16 = 20215;
+/// The chat's own notice of the leaving follows within this.
+const REMOVED_SECS: i64 = 10;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -33,6 +38,8 @@ pub enum Said {
     Left,
     /// Someone there reached this Adventure Rank.
     Rank(u32),
+    /// Someone else was removed by the host.
+    Removed,
     /// The own account was removed by the host.
     Kicked,
     /// The host ended co-op.
@@ -88,6 +95,12 @@ impl Session {
 #[serde(default)]
 pub struct Log {
     pub sessions: Vec<Session>,
+    /// Who the host was just told to have removed, and when.
+    #[serde(skip)]
+    pub(crate) removed: BTreeMap<u32, i64>,
+    /// When the own account last left a world.
+    #[serde(skip)]
+    gone: Option<i64>,
 }
 
 /// Why the own account left a world, if the message says.  The game's 1, no one else being
@@ -102,6 +115,16 @@ pub fn parse_quit(command_id: u16, message: &[u8]) -> Option<Said> {
         [(1, Value::Number(4))] => Some(Said::Closed),
         _ => None,
     }
+}
+
+/// Who the host removed, if the message says.
+pub fn parse_removed(command_id: u16, message: &[u8]) -> Option<u32> {
+    if command_id != CMD_REMOVED {
+        return None;
+    }
+    let body = body(message)?;
+    let (uid, host) = (number(&body, 6), number(&body, 9));
+    (body.len() == 2 && is_uid(uid) && is_uid(host)).then_some(uid)
 }
 
 /// A message in a world's chat.  One to a friend names who it is to, which makes it another shape.
@@ -206,6 +229,7 @@ impl Log {
 
     /// Ends the session with why the own account left.  Says whether to save.
     pub fn quit(&mut self, said: Said, own: Option<u32>, now: i64) -> bool {
+        self.gone = Some(now);
         // The world may already have been told to be empty.
         let Some(session) = self.sessions.last_mut().filter(|s| now - s.last <= if s.ended { LATE_SECS } else { IDLE_SECS }) else {
             return false;
@@ -224,7 +248,14 @@ impl Log {
     }
 
     /// Takes in a message.  Says whether to save.
-    pub fn say(&mut self, line: Line, own: Option<u32>, now: i64) -> bool {
+    pub fn say(&mut self, mut line: Line, own: Option<u32>, now: i64) -> bool {
+        // Someone leaving just after being removed was kicked, unless co-op itself was ended.
+        if line.said == Said::Left
+            && self.removed.remove(&line.uid).is_some_and(|at| now - at <= REMOVED_SECS)
+            && self.gone.is_none_or(|at| now - at > REMOVED_SECS)
+        {
+            line.said = Said::Removed;
+        }
         if self.sessions.last().is_some_and(|s| !s.ended && now - s.last > IDLE_SECS) {
             self.close();
         }
@@ -279,6 +310,10 @@ pub fn record_world(path: &Path, event: &Event, own: Option<u32>, now: i64) -> s
 
 pub fn record_quit(path: &Path, said: Said, own: Option<u32>, now: i64) -> std::io::Result<()> {
     with_log(path, |log| if log.quit(said, own, now) { save(path, log) } else { Ok(()) })
+}
+
+pub fn record_removed(path: &Path, uid: u32, now: i64) {
+    with_log(path, |log| log.removed.insert(uid, now));
 }
 
 pub fn record_line(path: &Path, line: Line, own: Option<u32>, now: i64) -> std::io::Result<()> {
@@ -371,9 +406,25 @@ mod tests {
         assert_eq!(parse_quit(CMD_QUIT, &num(1, 1)), None);
         assert_eq!(parse_quit(1, &num(1, 2)), None);
         let session = Session { id: 1, last: 10, ..Session::default() };
-        let mut log = Log { sessions: vec![session] };
+        let mut log = Log { sessions: vec![session], ..Log::default() };
         assert!(log.quit(Said::Kicked, Some(771_174_171), 12));
         assert!(!log.quit(Said::Closed, Some(771_174_171), 13));
+    }
+
+    #[test]
+    fn a_removed_guest_is_told_from_one_who_left() {
+        let mut log = Log::default();
+        let left = |at| Line { at, uid: 710_274_827, channel: 0, said: Said::Left, mention: None };
+        log.open(None, 1);
+        log.removed.insert(710_274_827, 5);
+        log.say(left(6), None, 6);
+        log.say(left(40), None, 40);
+        // The guests leaving as the host ends co-op were not kicked.
+        log.gone = Some(50);
+        log.removed.insert(710_274_827, 50);
+        log.say(left(51), None, 51);
+        let said: Vec<&Said> = log.sessions[0].lines.iter().map(|l| &l.said).collect();
+        assert_eq!(said, [&Said::Removed, &Said::Left, &Said::Left]);
     }
 
     #[test]
