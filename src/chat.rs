@@ -18,6 +18,10 @@ use crate::players::{Value, body, fields, is_uid, number, parts};
 const IDLE_SECS: i64 = 600;
 /// The message telling that the last one left comes just after the world is empty.
 const LATE_SECS: i64 = 60;
+/// The notice saying why the own account is no longer in a world.  Its one number is too little
+/// to tell it apart by, so unlike the rest it is known by its command id, which a game update
+/// may change.
+const CMD_QUIT: u16 = 2718;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,6 +33,12 @@ pub enum Said {
     Left,
     /// Someone there reached this Adventure Rank.
     Rank(u32),
+    /// The own account was removed by the host.
+    Kicked,
+    /// The host ended co-op.
+    Closed,
+    /// The own account left of its own accord.
+    Quit,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +88,20 @@ impl Session {
 #[serde(default)]
 pub struct Log {
     pub sessions: Vec<Session>,
+}
+
+/// Why the own account left a world, if the message says.  The game's 1, no one else being
+/// left, is not told apart from others leaving.
+pub fn parse_quit(command_id: u16, message: &[u8]) -> Option<Said> {
+    if command_id != CMD_QUIT {
+        return None;
+    }
+    match body(message)?.as_slice() {
+        [(1, Value::Number(2))] => Some(Said::Kicked),
+        [(1, Value::Number(3))] => Some(Said::Quit),
+        [(1, Value::Number(4))] => Some(Said::Closed),
+        _ => None,
+    }
 }
 
 /// A message in a world's chat.  One to a friend names who it is to, which makes it another shape.
@@ -180,6 +204,25 @@ impl Log {
         }
     }
 
+    /// Ends the session with why the own account left.  Says whether to save.
+    pub fn quit(&mut self, said: Said, own: Option<u32>, now: i64) -> bool {
+        // The world may already have been told to be empty.
+        let Some(session) = self.sessions.last_mut().filter(|s| now - s.last <= if s.ended { LATE_SECS } else { IDLE_SECS }) else {
+            return false;
+        };
+        if own.is_some() && session.own.is_some() && session.own != own {
+            return false;
+        }
+        if session.lines.last().is_some_and(|l| matches!(l.said, Said::Kicked | Said::Closed | Said::Quit)) {
+            return false;
+        }
+        let uid = own.or(session.own).unwrap_or(0);
+        session.lines.push(Line { at: now, uid, channel: 0, said, mention: None });
+        session.last = now;
+        self.close();
+        true
+    }
+
     /// Takes in a message.  Says whether to save.
     pub fn say(&mut self, line: Line, own: Option<u32>, now: i64) -> bool {
         if self.sessions.last().is_some_and(|s| !s.ended && now - s.last > IDLE_SECS) {
@@ -232,6 +275,10 @@ fn save(path: &Path, log: &Log) -> std::io::Result<()> {
 
 pub fn record_world(path: &Path, event: &Event, own: Option<u32>, now: i64) -> std::io::Result<()> {
     with_log(path, |log| if log.world(event, own, now) { save(path, log) } else { Ok(()) })
+}
+
+pub fn record_quit(path: &Path, said: Said, own: Option<u32>, now: i64) -> std::io::Result<()> {
+    with_log(path, |log| if log.quit(said, own, now) { save(path, log) } else { Ok(()) })
 }
 
 pub fn record_line(path: &Path, line: Line, own: Option<u32>, now: i64) -> std::io::Result<()> {
@@ -316,6 +363,17 @@ mod tests {
         let said = [num(5, 771_174_171), chat(710_274_827, AT, msg(1822, b"@AAA asd"))].concat();
         let line = parse(&message(&said, None)).unwrap();
         assert_eq!((line.uid, line.mention, line.said), (710_274_827, Some(771_174_171), Said::Text("@AAA asd".into())));
+    }
+
+    #[test]
+    fn a_kick_ends_the_session() {
+        assert_eq!(parse_quit(CMD_QUIT, &num(1, 2)), Some(Said::Kicked));
+        assert_eq!(parse_quit(CMD_QUIT, &num(1, 1)), None);
+        assert_eq!(parse_quit(1, &num(1, 2)), None);
+        let session = Session { id: 1, last: 10, ..Session::default() };
+        let mut log = Log { sessions: vec![session] };
+        assert!(log.quit(Said::Kicked, Some(771_174_171), 12));
+        assert!(!log.quit(Said::Closed, Some(771_174_171), 13));
     }
 
     #[test]

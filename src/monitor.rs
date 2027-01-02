@@ -971,7 +971,10 @@ impl Monitor {
                     if let Some(chat) = crate::chat_path() {
                         let kept = match &event {
                             Some(event) => Some(crate::chat::record_world(&chat, event, own, now)),
-                            None => crate::chat::parse(data).map(|line| crate::chat::record_line(&chat, line, own, now)),
+                            None => match crate::chat::parse_quit(command.command_id, data) {
+                                Some(why) => Some(crate::chat::record_quit(&chat, why, own, now)),
+                                None => crate::chat::parse(data).map(|line| crate::chat::record_line(&chat, line, own, now)),
+                            },
                         };
                         if let Some(Err(error)) = kept {
                             tracing::warn!("unable to save the co-op chat: {error}");

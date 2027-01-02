@@ -8,6 +8,9 @@ const CHAT_PAGE_SIZE = 10;
 // The channels the game was seen to use besides the world's own (0).
 const CHAT_CHANNELS = { 11: 'Стигийский натиск' };
 
+// Why the own account left, which closes a session.
+const CHAT_QUITS = { kicked: 'хост исключил вас из мира', closed: 'хост завершил совместную игру', quit: 'вы покинули мир' };
+
 const chatLocale = () => (window.AaruI18n?.lang === 'en' ? 'en-GB' : 'ru-RU');
 const chatDate = secs => new Date(secs * 1000).toLocaleDateString(chatLocale(), { day: 'numeric', month: 'long', year: 'numeric' });
 const chatTime = secs => new Date(secs * 1000).toLocaleTimeString(chatLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -75,6 +78,9 @@ function chatLineHtml(session, line) {
   if (line.said.rank !== undefined) {
     return `<div class="ch-line ch-notice">${time} ${who} <span class="sub">достиг ранга приключений</span> <strong translate="no">${line.said.rank}</strong></div>`;
   }
+  if (CHAT_QUITS[line.said]) {
+    return `<div class="ch-line ch-notice">${time} <span class="sub">${CHAT_QUITS[line.said]}</span></div>`;
+  }
   const mine = line.mention && line.mention === chatData.own ? ' ch-mention' : '';
   return `<div class="ch-line${mine}">${time} ${tag} ${who} ${what}</div>`;
 }
@@ -82,7 +88,7 @@ function chatLineHtml(session, line) {
 function chatSessionHtml(s) {
   const members = Object.keys(s.members).map(Number).filter(uid => uid !== chatData.own)
     .map(uid => `<span class="ch-member">${coopImage(chatData.pictures[uid], 'co-small')}<span translate="no">${esc(chatName(s, uid))}</span> <span class="sub">${uid}</span></span>`).join('');
-  const said = s.lines.filter(l => l.said !== 'joined' && l.said !== 'left' && l.said.rank === undefined).length;
+  const said = s.lines.filter(l => l.said.text !== undefined || l.said.sticker !== undefined).length;
   // A search opens what it found.
   const open = chatOpen.has(s.id) || chatQuery.trim() || !s.ended;
   const asked = chatRemoveAsked === s.id;
