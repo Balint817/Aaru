@@ -125,6 +125,9 @@
   }
 
   function byValue(a, b) {
+    // A set with nothing left to get can be placed right away, so it comes before all others.
+    const complete = (b.pieces === 0) - (a.pieces === 0);
+    if (complete) return complete;
     const free = (b.cost < EPS) - (a.cost < EPS);
     if (free) return free;
     if (a.cost >= EPS && Math.abs(a.value - b.value) > EPS) return b.value - a.value;
