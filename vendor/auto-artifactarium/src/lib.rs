@@ -53,7 +53,7 @@ use rsa::{RsaPrivateKey, pkcs1::DecodeRsaPrivateKey};
 use tracing::{error, info, info_span, instrument, trace, warn};
 
 use crate::connection::parse_connection_packet;
-use crate::crypto::{bruteforce, decrypt_command, lookup_initial_key, retained_search};
+use crate::crypto::{bruteforce, decrypt_command, earlier_search, lookup_initial_key, retained_search};
 // use crate::gen::protos::GetPlayerTokenRsp;
 use crate::Key::Dispatch;
 use crate::r#gen::protos::{PacketHead, Unk};
@@ -392,6 +392,11 @@ pub struct GameSniffer {
     initial_keys: HashMap<u16, Vec<u8>>,
     rsa_keys: Vec<RsaPrivateKey>,
     sent_time: Option<u64>,
+    /// When the current connection was asked for, by this computer's clock.
+    handshake_time: Option<u64>,
+    /// When the logins whose key was not found happened: the game's generator was seeded at
+    /// one of them, so a later login is solved from it.
+    failed_times: Vec<u64>,
     possible_seeds: Vec<u64>,
     events: Vec<SnifferEvent>,
     /// Whether the token response of the current connection was read.
@@ -496,6 +501,13 @@ impl GameSniffer {
                 info!("handshake requested, resetting state");
                 self.events.push(SnifferEvent::HandshakeRequested);
                 self.seeds_in_connection = false;
+                // The token response of this connection may be missed; its time is not.
+                self.handshake_time = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|since| since.as_millis() as u64);
+                self.sent_time = None;
+                self.possible_seeds.clear();
                 self.key_search_failed = false;
                 self.nickname_found = false;
                 self.header_uid_seen = false;
@@ -673,11 +685,18 @@ impl GameSniffer {
                             found = Some(key);
                             break;
                         }
+
+                        // Or an earlier login, whose key was not found, seeded it.
+                        if let Some(key) = earlier_search(&self.failed_times, seed, &data) {
+                            found = Some(key);
+                            break;
+                        }
                     }
 
                     match found {
                         Some(found) => {
                             self.client_seed = Some(found.time);
+                            self.failed_times.clear();
                             self.events.push(SnifferEvent::SessionKeyFound {
                                 offset_ms: found.time as i64 - sent_time as i64,
                                 output_index: found.output_index,
@@ -688,6 +707,13 @@ impl GameSniffer {
                         None => {
                             self.key_search_failed = true;
                             self.decrypt_failures += 1;
+                            // The token response tells the time best, when it was read.
+                            if let Some(time) = self.sent_time.or(self.handshake_time) {
+                                if self.failed_times.len() >= 3 {
+                                    self.failed_times.remove(0);
+                                }
+                                self.failed_times.push(time);
+                            }
                             self.events.push(SnifferEvent::KeySearchFailed {
                                 seeds: self.possible_seeds.len(),
                                 had_retained_seed: self.client_seed.is_some(),

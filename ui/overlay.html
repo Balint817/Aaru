@@ -908,7 +908,7 @@ async function refreshHud() {
     const head = c.uid === owner ? '' : `<div class="ov-en-player">${c.player ? `<span translate="no">${esc(c.player)}</span>` : '<span>Вы</span>'}</div>`;
     owner = c.uid;
     const share = c.most ? Math.min(100, c.current / c.most * 100) : 0;
-    return `${head}<div class="ov-en-row ${c.most && c.current >= c.most - 0.01 ? 'full' : ''}">
+    return `${head}<div class="ov-en-row ${c.most && c.current >= (c.ready || c.most) - 0.01 ? 'full' : ''}">
       <img src="${iconUrl(c.icon)}" title="${esc(c.name)}" onerror="this.style.visibility='hidden'" />
       <div class="ov-bar"><div class="ov-bar-fill" style="width:${share}%;"></div></div>
       <span>${c.most ? `${Math.floor(c.current)}/${Math.round(c.most)}` : '—'}</span></div>`;

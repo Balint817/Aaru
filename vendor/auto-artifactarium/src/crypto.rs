@@ -144,21 +144,35 @@ fn guess(seed: i64, server_seed: u64, depth: i32, data: &[u8]) -> Option<(usize,
 /// for the token.
 pub fn bruteforce(sent_time: u64, server_seed: u64, data: &[u8]) -> Option<FoundKey> {
     debug!("Running bruteforce loop.");
-    // The times are tried together, on all the cores; the first that fits in the order of
-    // nearest first is the one taken.
-    let found = (0..=(2 * SEARCH_WINDOW_MS)).into_par_iter().find_map_first(|i| {
-        let offset = if i % 2 == 0 { i / 2 } else { -(i - 1) / 2 };
-        let time = sent_time as i64 + offset; // This will act as the seed.
-        guess(time, server_seed, FRESH_DEPTH, data).map(|(output_index, key)| FoundKey {
-            time: time as u64,
-            output_index,
-            key,
-        })
-    });
+    let found = around(sent_time, server_seed, FRESH_DEPTH, data);
     if found.is_none() {
         warn!("Unable to find the encryption key seed.");
     }
     found
+}
+
+/// How far down the sequence is tried when the generator was seeded at a login whose key was
+/// never found: only a few connections have come after it.
+const EARLIER_DEPTH: i32 = 12;
+
+/// Finds the key of a later connection when no earlier one was solved: the generator was
+/// seeded about the time of one of the logins that failed, the oldest of which is tried first.
+pub fn earlier_search(failed_times: &[u64], server_seed: u64, data: &[u8]) -> Option<FoundKey> {
+    failed_times.iter().find_map(|&time| around(time, server_seed, EARLIER_DEPTH, data))
+}
+
+fn around(sent_time: u64, server_seed: u64, depth: i32, data: &[u8]) -> Option<FoundKey> {
+    // The times are tried together, on all the cores; the first that fits in the order of
+    // nearest first is the one taken.
+    (0..=(2 * SEARCH_WINDOW_MS)).into_par_iter().find_map_first(|i| {
+        let offset = if i % 2 == 0 { i / 2 } else { -(i - 1) / 2 };
+        let time = sent_time as i64 + offset; // This will act as the seed.
+        guess(time, server_seed, depth, data).map(|(output_index, key)| FoundKey {
+            time: time as u64,
+            output_index,
+            key,
+        })
+    })
 }
 
 /// Finds the key when the client's generator is already known from an earlier
@@ -204,6 +218,17 @@ mod tests {
             let found = bruteforce(1_793_892_910_466, 0xfeed_beef_0123_4567, &command).unwrap();
             assert_eq!((found.time, found.output_index), (client_time as u64, nth));
         }
+    }
+
+    #[test]
+    fn finds_a_later_login_from_the_time_of_a_failed_one() {
+        // The generator was seeded at a login three minutes ago, which was not solved.
+        let first = 1_793_892_000_000;
+        let command = encrypted_command(first, 3, 0xabcd_ef01_2345_6789);
+        assert!(bruteforce((first + 180_000) as u64, 0xabcd_ef01_2345_6789, &command).is_none());
+        let found = earlier_search(&[first as u64 + 400], 0xabcd_ef01_2345_6789, &command).unwrap();
+        assert_eq!((found.time, found.output_index), (first as u64, 3));
+        assert!(earlier_search(&[], 0xabcd_ef01_2345_6789, &command).is_none());
     }
 
     #[test]

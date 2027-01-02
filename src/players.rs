@@ -249,6 +249,45 @@ pub fn parse(message: &[u8]) -> Option<Vec<Entry>> {
     (entries.len() == body.len()).then_some(entries)
 }
 
+/// News of players in the own world, sent at once when something of theirs changes, such as
+/// their Adventure Rank: for each their details (2), name (9), scene (11), UID (12) and
+/// place in the world (14).  It may name only some of those there.
+pub fn parse_update(message: &[u8]) -> Option<Vec<Entry>> {
+    let body = body(message)?;
+    if body.is_empty() || body.iter().any(|(field, _)| *field != 4) {
+        return None;
+    }
+    let entries: Vec<Entry> = parts(&body, 4)
+        .map(|bytes| {
+            let list = fields(bytes)?;
+            if list.iter().any(|(field, _)| !matches!(field, 2 | 9 | 11 | 12 | 14)) {
+                return None;
+            }
+            let told = entry(parts(&list, 2).next()?)?;
+            (number(&list, 12) == told.player.uid).then_some(told)
+        })
+        .collect::<Option<_>>()?;
+    (entries.len() == body.len()).then_some(entries)
+}
+
+impl Player {
+    /// Takes what an update tells of a known player.  Says whether anything differs.
+    pub(crate) fn update(&mut self, told: &Player) -> bool {
+        let old = self.clone();
+        self.name.clone_from(&told.name);
+        self.signature.clone_from(&told.signature);
+        self.ar = told.ar;
+        self.wl = told.wl;
+        if told.namecard != 0 {
+            self.namecard = told.namecard;
+        }
+        if told.picture != Picture::default() {
+            self.picture.clone_from(&told.picture);
+        }
+        *self != old
+    }
+}
+
 /// The answer to a search by UID in the co-op screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Search {
@@ -631,6 +670,17 @@ fn change(path: &Path, f: impl FnOnce(&mut Book)) -> std::io::Result<()> {
     with_book(path, |book| {
         f(book);
         save(path, book)
+    })
+}
+
+/// Takes in an update: only those already in the book change.
+pub fn record_update(path: &Path, entries: Vec<Entry>) -> std::io::Result<()> {
+    change(path, |book| {
+        for Entry { player, .. } in entries {
+            if let Some(known) = book.players.get_mut(&player.uid) {
+                known.update(&player);
+            }
+        }
     })
 }
 

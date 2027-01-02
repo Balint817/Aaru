@@ -1833,8 +1833,8 @@ mod tests {
 
     #[test]
     fn the_player_id_is_the_nine_digit_number() {
-        assert_eq!(find_player_uid(&token_response(Some(700_807_765)), None), Some(700_807_765));
-        assert_eq!(find_player_uid(&token_response(None), None), None);
+        assert_eq!(find_player_uid(&token_response(Some(700_807_765)), Some(1_793_892_910)), Some(700_807_765));
+        assert_eq!(find_player_uid(&token_response(None), Some(1_793_892_910)), None);
         assert_eq!(find_player_uid(&[], None), None);
     }
 
@@ -1904,7 +1904,7 @@ mod tests {
             writer.write_bytes(3, &token_response(Some(812_345_678))).unwrap();
             writer.flush().unwrap();
         }
-        assert_eq!(find_player_uid(&out, None), Some(812_345_678));
+        assert_eq!(find_player_uid(&out, Some(1_793_892_910)), Some(812_345_678));
     }
 
     #[test]

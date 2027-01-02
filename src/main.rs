@@ -58,6 +58,7 @@ mod mob_drops;
 mod mob_watch;
 mod monitor;
 mod player_data;
+mod chat;
 mod coop;
 mod players;
 mod profiles;
@@ -80,6 +81,10 @@ fn players_path() -> Option<PathBuf> {
 /// Where those met in co-op are kept.
 fn coop_path() -> Option<PathBuf> {
     Some(storage_dir(APP_ID)?.join("coop.json"))
+}
+
+fn chat_path() -> Option<PathBuf> {
+    Some(storage_dir(APP_ID)?.join("coop_chat.json"))
 }
 
 /// Data folder for `app_id` (matches `%APPDATA%/<app_id>/data` path on Windows).

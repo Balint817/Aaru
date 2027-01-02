@@ -540,6 +540,17 @@ async function loadPageData(id, force = false) {
     } else {
       renderCoop();
     }
+  } else if (id === 'chat') {
+    const fresh = await invoke('get_chat');
+    const h = hashData(fresh);
+    if (!force && h === lastJson.chat) return;
+    lastJson.chat = h;
+    chatData = fresh;
+    if (!force && isTypingInPage('chat')) {
+      renderChatList();
+    } else {
+      renderChat();
+    }
   } else if (id === 'planner') {
     const fresh = await invoke('get_planner_data');
     const h = hashData(fresh);
@@ -5472,6 +5483,7 @@ function renderCmdList() {
     { label: 'Молитвы — баннеры, история и аналитика', tag: 'Раздел', fn: () => setPage('wishes') },
     { label: 'Игроки — поиск и фильтры', tag: 'Раздел', fn: () => setPage('players') },
     { label: 'Кооп — кто был в мире', tag: 'Раздел', fn: () => setPage('coop') },
+    { label: 'Чат коопа — переписка по сессиям', tag: 'Раздел', fn: () => setPage('chat') },
     { label: 'Карта и метки', tag: 'Раздел', fn: () => setPage('map') },
     { label: 'События и баннеры', tag: 'Раздел', fn: () => setPage('events') },
     { label: 'Настройки Aaru', tag: 'Раздел', fn: () => openSettings('general') },

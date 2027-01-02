@@ -2887,3 +2887,14 @@ button.pl-blocked-toggle, button.pl-blocked-uid { cursor: pointer; border: 1px s
 .co-good { color: var(--ok); }
 .co-fair { color: var(--text-2); }
 .co-bad { color: var(--bad); }
+
+/* Co-op chat */
+.ch-log { max-height: 420px; overflow-y: auto; margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.ch-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ch-time { font-variant-numeric: tabular-nums; }
+.ch-notice { opacity: .7; }
+.ch-own { color: var(--gold); }
+.ch-mention { border-left: 2px solid var(--gold); padding-left: 6px; }
+.ch-text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.ch-sticker { width: 64px; height: 64px; object-fit: contain; }
+.ch-member { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; }

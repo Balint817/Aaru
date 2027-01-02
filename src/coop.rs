@@ -108,6 +108,8 @@ pub struct Visitor {
 pub enum Event {
     /// Everyone in the world, the own account included.
     World(Vec<Entry>),
+    /// New details of some of those in the world, such as a rank just reached.
+    Update(Vec<Entry>),
     /// Someone asking to join.
     Request(Entry),
     /// The ping of everyone in the world, in milliseconds.
@@ -116,6 +118,9 @@ pub enum Event {
     Team(Vec<(u32, u32, Character)>),
     /// Everyone's characters taking part, all of them at once.
     Party(Vec<(u32, u32, Character)>),
+    /// Characters picked for a challenge (Stygian Onslaught), whose they are.  They are told
+    /// with their stats but without their gear, and need never appear in the world.
+    Lineup(Vec<(u32, Character)>),
     /// New values of some stats of an entity.
     Stats(u32, BTreeMap<u32, f32>),
     /// Something put on or taken off a character, named by the character's guid.
@@ -314,6 +319,63 @@ fn team(list: &Fields, depth: u32, out: &mut Vec<(u32, u32, Character)>) {
     }
 }
 
+/// One pick of a lineup: its guid (1), which character (2) and everything about it (3).
+fn picked(bytes: &[u8]) -> Option<Character> {
+    let list = fields(bytes)?;
+    let info = parts(&list, 3).next().and_then(fields)?;
+    let guid = list.iter().find_map(|(f, v)| match v {
+        Value::Number(n) if *f == 1 && *n > u64::from(u32::MAX) => Some(*n),
+        _ => None,
+    })?;
+    let id = number(&list, 2);
+    let depot = number(&info, 11);
+    let stats = stats(&info, 7);
+    if !(10_000_000..10_001_000).contains(&id) || number(&info, 1) != id || depot == 0 || stats.is_empty() {
+        return None;
+    }
+    let level = parts(&info, 3)
+        .filter_map(fields)
+        .find(|p| number(p, 1) == 4001)
+        .and_then(|p| parts(&p, 2).next().and_then(fields))
+        .map_or(0, |value| number(&value, 2));
+    let obtained = number(&info, 23);
+    Some(Character {
+        avatar: id,
+        guid,
+        level,
+        depot,
+        constellation: u32::try_from(packed(&info, 6).len()).unwrap_or(0),
+        stats,
+        talents: talents(&info, 15, 17),
+        obtained: (obtained > 1_500_000_000).then_some(i64::from(obtained)),
+        ..Character::default()
+    })
+}
+
+/// The lineups of a challenge: for each player their UID (1) and their picks (2, each 1).
+fn lineup(body: &Fields) -> Option<Event> {
+    let mut found: Vec<(u32, Character)> = Vec::new();
+    for (_, value) in body {
+        let Value::Bytes(bytes) = value else { continue };
+        if bytes.len() < 100 {
+            continue;
+        }
+        let Some(player) = fields(bytes) else { continue };
+        let uid = number(&player, 1);
+        if !is_uid(uid) {
+            continue;
+        }
+        for team in parts(&player, 2).filter_map(fields) {
+            for pick in parts(&team, 1).filter_map(picked) {
+                if !found.iter().any(|(of, c)| *of == uid && c.avatar == pick.avatar) {
+                    found.push((uid, pick));
+                }
+            }
+        }
+    }
+    (!found.is_empty()).then_some(Event::Lineup(found))
+}
+
 /// A change of stats only names the entity, so it only counts if that is a known character.
 fn changes(body: &Fields) -> Option<Event> {
     let entity = number(body, 10);
@@ -456,11 +518,13 @@ pub fn parse(message: &[u8]) -> Option<Event> {
     let body = body(message)?;
     if let Some(event) = pings(&body)
         .or_else(|| world(&body))
+        .or_else(|| crate::players::parse_update(message).map(Event::Update))
         .or_else(|| request(&body))
         .or_else(|| profile(&body))
         .or_else(|| details(&body))
         .or_else(|| changes(&body))
         .or_else(|| equip(&body))
+        .or_else(|| lineup(&body))
     {
         return Some(event);
     }
@@ -588,6 +652,17 @@ impl Book {
                 live.listed = listed;
                 true
             }
+            Event::Update(entries) => {
+                let mut changed = false;
+                for Entry { player, .. } in entries.into_iter().filter(|e| others(e.player.uid)) {
+                    if let Some(visitor) = self.visitors.get_mut(&player.uid) {
+                        visitor.last_seen = now;
+                        changed |= visitor.player.update(&player);
+                    }
+                }
+                live.revision += u64::from(changed);
+                changed
+            }
             Event::Request(Entry { player, .. }) => {
                 if !others(player.uid) {
                     return false;
@@ -612,6 +687,23 @@ impl Book {
                         visitor.first_seen = now;
                     }
                     visitor.last_seen = now;
+                    changed |= merge(&mut visitor.characters, character, now);
+                }
+                live.revision += u64::from(changed);
+                changed
+            }
+            Event::Lineup(picks) => {
+                let mut changed = false;
+                for (uid, mut character) in picks.into_iter().filter(|(uid, _)| others(*uid)) {
+                    let Some(visitor) = self.visitors.get_mut(&uid) else { continue };
+                    // What a lineup leaves out is kept from what was seen before.
+                    if let Some(old) = visitor.characters.get(&character.avatar) {
+                        character.weapon.clone_from(&old.weapon);
+                        character.artifacts.clone_from(&old.artifacts);
+                        if character.talents.is_empty() {
+                            character.talents.clone_from(&old.talents);
+                        }
+                    }
                     changed |= merge(&mut visitor.characters, character, now);
                 }
                 live.revision += u64::from(changed);
@@ -743,13 +835,21 @@ pub fn listing(path: &Path, now: i64) -> (Vec<Visitor>, BTreeMap<u32, u32>) {
 /// Current and most energy; the most is none for one without a burst bar.
 pub fn energy(stats: &BTreeMap<u32, f32>) -> (f32, f32) {
     let get = |id: u32| stats.get(&id).copied().unwrap_or(0.0);
-    // The most energy is under 70 to 76 by element, what there is of it under 1000 to 1006.
-    (0..7).find(|e| get(70 + e) > 0.0).map_or((0.0, 0.0), |e| (get(1000 + e), get(70 + e)))
+    // The most energy is under 70 to 76 by element, what there is of it under 1000 to 1006.  A
+    // gauge of a character's own, such as Mavuika's Fighting Spirit, is 77 and 1007.
+    (0..8).find(|e| get(70 + e) > 0.0).map_or((0.0, 0.0), |e| (get(1000 + e), get(70 + e)))
 }
 
 impl Member {
     pub fn energy(&self) -> (f32, f32) {
         energy(&self.stats)
+    }
+
+    /// How much a burst takes: all of it, except for a gauge that names a smaller amount (78).
+    pub fn ready_at(&self) -> f32 {
+        let most = self.energy().1;
+        let own_gauge = self.stats.get(&77).is_some_and(|value| *value == most);
+        self.stats.get(&78).copied().filter(|need| own_gauge && *need > 0.0).unwrap_or(most)
     }
 }
 
@@ -857,6 +957,14 @@ mod tests {
         let taken_off = [num(14, guid), num(15, 1)].concat();
         assert!(book.apply(&mut live, parse(&taken_off).unwrap(), None, 4));
         assert_eq!(ids(&book), [75_533]);
+    }
+
+    #[test]
+    fn a_gauge_of_its_own_counts_as_energy() {
+        let stats = BTreeMap::from([(77, 200.0), (78, 100.0), (1007, 93.5)]);
+        assert_eq!(energy(&stats), (93.5, 200.0));
+        let member = Member { stats, ..Member::default() };
+        assert_eq!(member.ready_at(), 100.0);
     }
 
     #[test]

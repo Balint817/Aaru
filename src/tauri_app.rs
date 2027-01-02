@@ -210,6 +210,8 @@ struct CoopEnergyDto {
     icon: Option<String>,
     current: f32,
     most: f32,
+    /// From this much on the burst can be used.
+    ready: f32,
 }
 
 /// The energy of the party, in the game's order.
@@ -235,6 +237,7 @@ fn coop_energy(own: Option<u32>, russian: bool) -> Vec<CoopEnergyDto> {
                 icon: subject.map(|c| c.icon.clone()),
                 current,
                 most,
+                ready: member.ready_at(),
             }
         })
         .collect()
@@ -3969,6 +3972,70 @@ fn clear_coop() -> Result<(), String> {
     crate::coop::clear(&path).map_err(|e| e.to_string())
 }
 
+/// The picture of a sticker.  The list that came with Aaru is added to from the game's data when
+/// a sticker is not on it.
+async fn sticker_icons(ids: &[u32]) -> std::collections::HashMap<u32, String> {
+    static KNOWN: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, String>>> =
+        std::sync::LazyLock::new(|| Mutex::new(serde_json::from_str(include_str!("data/stickers.json")).unwrap_or_default()));
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    const LIST: &str = "https://gitlab.com/GuraFoundation/YuanShenResources/-/raw/main/ExcelBinOutput/EmojiDataExcelConfigData.json";
+    if ids.iter().any(|id| !KNOWN.lock().unwrap().contains_key(id)) && !ASKED.swap(true, Ordering::Relaxed) {
+        let fetched = async {
+            let response = reqwest::Client::new().get(LIST).timeout(std::time::Duration::from_secs(15)).send().await?;
+            response.error_for_status()?.json::<Vec<serde_json::Value>>().await
+        };
+        match fetched.await {
+            Ok(list) => KNOWN.lock().unwrap().extend(
+                list.iter().filter_map(|e| Some((u32::try_from(e["id"].as_u64()?).ok()?, e["icon"].as_str()?.to_owned()))),
+            ),
+            Err(error) => tracing::warn!("unable to fetch the list of stickers: {error}"),
+        }
+    }
+    let known = KNOWN.lock().unwrap();
+    ids.iter().filter_map(|id| Some((*id, known.get(id)?.clone()))).collect()
+}
+
+/// What was said in co-op, by session, with who was there.
+#[tauri::command]
+async fn get_chat(backend: tauri::State<'_, Arc<Backend>>) -> Result<serde_json::Value, String> {
+    let own = shown_uid(&backend);
+    let now = chrono::Utc::now().timestamp();
+    let mut sessions = crate::chat_path().map(|path| crate::chat::sessions(&path, own, now)).unwrap_or_default();
+    // Names and pictures of those met.
+    let mut known: std::collections::HashMap<u32, crate::players::Player> = crate::coop_path()
+        .map(|path| crate::coop::listing(&path, now).0.into_iter().map(|v| (v.player.uid, v.player)).collect())
+        .unwrap_or_default();
+    for session in &mut sessions {
+        for (uid, name) in &mut session.members {
+            let player = known.entry(*uid).or_insert_with(|| crate::players::Player { uid: *uid, ..Default::default() });
+            if name.is_empty() {
+                name.clone_from(&player.name);
+            }
+        }
+    }
+    let pictures: std::collections::BTreeMap<u32, String> =
+        known.values().filter_map(|p| Some((p.uid, profile_icon(p)?))).collect();
+    let mut ids: Vec<u32> = sessions
+        .iter()
+        .flat_map(|s| &s.lines)
+        .filter_map(|line| match line.said {
+            crate::chat::Said::Sticker(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let stickers = sticker_icons(&ids).await;
+    Ok(serde_json::json!({ "sessions": sessions, "own": own, "pictures": pictures, "stickers": stickers }))
+}
+
+#[tauri::command]
+fn remove_chat(ids: Vec<u64>) -> Result<(), String> {
+    let path = crate::chat_path().ok_or_else(|| "Папка хранения недоступна".to_owned())?;
+    crate::chat::remove(&path, &ids).map_err(|e| e.to_string())
+}
+
 /// The players known of, with their pictures.
 #[tauri::command]
 fn get_players(backend: tauri::State<'_, Arc<Backend>>) -> serde_json::Value {
@@ -6591,6 +6658,8 @@ pub fn run(
             get_players,
             get_coop,
             get_coop_live,
+            get_chat,
+            remove_chat,
             clear_coop,
             remove_coop,
             get_blacklist,

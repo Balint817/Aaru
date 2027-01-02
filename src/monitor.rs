@@ -941,6 +941,8 @@ impl Monitor {
                 let saved = guarded("players", || {
                     if let Some(entries) = players::parse(data) {
                         Some(players::record(&path, entries, own, now))
+                    } else if let Some(entries) = players::parse_update(data) {
+                        Some(players::record_update(&path, entries))
                     } else if let Some(search) = players::parse_search(data) {
                         Some(players::record_search(&path, search, own, now))
                     } else if let Some((player, profile)) = crate::coop::parse_profile(data) {
@@ -964,8 +966,18 @@ impl Monitor {
                 let data = &command.proto_data;
                 let own = self.session_uid;
                 let saved = guarded("coop", || {
-                    crate::coop::parse(data)
-                        .map(|event| crate::coop::record(&path, event, own, chrono::Utc::now().timestamp()))
+                    let now = chrono::Utc::now().timestamp();
+                    let event = crate::coop::parse(data);
+                    if let Some(chat) = crate::chat_path() {
+                        let kept = match &event {
+                            Some(event) => Some(crate::chat::record_world(&chat, event, own, now)),
+                            None => crate::chat::parse(data).map(|line| crate::chat::record_line(&chat, line, own, now)),
+                        };
+                        if let Some(Err(error)) = kept {
+                            tracing::warn!("unable to save the co-op chat: {error}");
+                        }
+                    }
+                    event.map(|event| crate::coop::record(&path, event, own, now))
                 });
                 if let Some(Err(error)) = saved {
                     tracing::warn!("unable to save the co-op history: {error}");

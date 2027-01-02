@@ -12,6 +12,20 @@
 (() => {
   'use strict';
   const DICT = {
+ "Чат коопа — переписка по сессиям": "Co-op chat — messages by session",
+ "Чат коопа": "Co-op chat",
+ "Переписка в чужих и своих мирах, по сессиям. Личные сообщения сюда не попадают.": "Messages from your own and others' worlds, by session. Private messages are not kept here.",
+ "Имя, UID или текст": "Name, UID or text",
+ "Пока пусто. Сообщения совместной игры записываются, пока запущен захват.": "Nothing yet. Co-op messages are recorded while capture is running.",
+ "Ничего не найдено.": "Nothing found.",
+ "вошёл в мир": "joined the world",
+ "вышел из мира": "left the world",
+ "идёт сейчас": "ongoing",
+ "сообщений:": "messages:",
+ "Переписка": "Messages",
+ "Стигийский натиск": "Stygian Onslaught",
+ "Канал": "Channel",
+ "стикер": "sticker",
  "Показывать": "Show",
  "замеченных за час": "seen this hour",
  "всех": "everyone",

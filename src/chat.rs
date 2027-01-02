@@ -1,0 +1,319 @@
+//! What was said in co-op.  The game forgets a world's chat on leaving it; this keeps it, one
+//! session at a time: from someone else being in the world until the own account is alone again.
+//! Messages to friends are not kept (the game keeps those itself).
+//!
+//! Like `coop`, the messages are recognised by their make-up, and only `std`, `serde` and
+//! `serde_json` are needed, besides what reads messages in `players`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+
+use crate::coop::Event;
+use crate::players::{Value, body, fields, is_uid, number, parts};
+
+/// A session with nothing heard for this long is over: the game or Aaru was closed.
+const IDLE_SECS: i64 = 600;
+/// The message telling that the last one left comes just after the world is empty.
+const LATE_SECS: i64 = 60;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Said {
+    Text(String),
+    /// The game's number of a sticker.
+    Sticker(u32),
+    Joined,
+    Left,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    /// Seconds, as the game told.
+    pub at: i64,
+    pub uid: u32,
+    /// 0 is the world's chat; a challenge such as Stygian Onslaught has one of its own.
+    #[serde(default)]
+    pub channel: u32,
+    pub said: Said,
+    /// Whom the message @mentions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub id: u64,
+    pub own: Option<u32>,
+    pub start: i64,
+    /// When something was last heard from this world.
+    pub last: i64,
+    pub ended: bool,
+    /// Everyone who was there, by UID, with the name if the game told it.
+    pub members: BTreeMap<u32, String>,
+    pub lines: Vec<Line>,
+}
+
+impl Session {
+    /// Whether anyone said anything.
+    fn spoken(&self) -> bool {
+        self.lines.iter().any(|line| matches!(line.said, Said::Text(_) | Said::Sticker(_)))
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Log {
+    pub sessions: Vec<Session>,
+}
+
+/// A message in a world's chat.  One to a friend names who it is to, which makes it another shape.
+pub fn parse(message: &[u8]) -> Option<Line> {
+    let body = body(message)?;
+    if body.iter().any(|(field, value)| !matches!((field, value), (2, Value::Bytes(_)) | (4, Value::Number(_)))) {
+        return None;
+    }
+    let mut chats = parts(&body, 2);
+    let chat = fields(chats.next()?)?;
+    if chats.next().is_some() || chat.iter().any(|(field, _)| !matches!(field, 5 | 11 | 12 | 15 | 1490 | 1629 | 1822)) {
+        return None;
+    }
+    let uid = number(&chat, 11);
+    let at = i64::from(number(&chat, 15));
+    if !is_uid(uid) || at < 1_500_000_000 {
+        return None;
+    }
+    let mut what = chat.iter().filter(|(field, _)| matches!(field, 1490 | 1629 | 1822));
+    let said = match what.next()? {
+        (1822, Value::Bytes(text)) => Said::Text(String::from_utf8(text.to_vec()).ok()?),
+        (1490, Value::Number(id)) => Said::Sticker(u32::try_from(*id).ok()?),
+        (1629, Value::Bytes(notice)) => match number(&fields(notice)?, 12) {
+            1 => Said::Joined,
+            2 => Said::Left,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if what.next().is_some() {
+        return None;
+    }
+    let mention = Some(number(&chat, 5)).filter(|uid| is_uid(*uid));
+    Some(Line { at, uid, channel: number(&body, 4), said, mention })
+}
+
+impl Log {
+    /// Ends the session that is going on.  One where nothing was said is not kept.
+    fn close(&mut self) -> bool {
+        let Some(session) = self.sessions.last_mut().filter(|s| !s.ended) else {
+            return false;
+        };
+        session.ended = true;
+        if !session.spoken() {
+            self.sessions.pop();
+        }
+        true
+    }
+
+    /// The session going on, begun now if there is none.
+    fn open(&mut self, own: Option<u32>, now: i64) -> &mut Session {
+        if self.sessions.last().is_none_or(|s| s.ended) {
+            let id = self.sessions.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+            self.sessions.push(Session { id, own, start: now, last: now, ..Session::default() });
+        }
+        let last = self.sessions.len() - 1;
+        &mut self.sessions[last]
+    }
+
+    /// Takes in who is in the world, or that the world still answers.  Says whether to save.
+    pub fn world(&mut self, event: &Event, own: Option<u32>, now: i64) -> bool {
+        let idle = self.sessions.last().is_some_and(|s| !s.ended && (now - s.last > IDLE_SECS || (own.is_some() && s.own.is_some() && s.own != own)));
+        let closed = idle && self.close();
+        match event {
+            Event::World(entries) if entries.iter().any(|e| Some(e.player.uid) != own) && entries.len() > 1 => {
+                let session = self.open(own, now);
+                session.last = now;
+                for entry in entries {
+                    let name = session.members.entry(entry.player.uid).or_default();
+                    if !entry.player.name.is_empty() {
+                        name.clone_from(&entry.player.name);
+                    }
+                }
+                true
+            }
+            Event::World(_) => self.close() || closed,
+            Event::Pings(pings) if pings.len() > 1 => {
+                // Pings come all the time; once a minute is enough to remember.
+                match self.sessions.last_mut().filter(|s| !s.ended && now - s.last >= 60) {
+                    Some(session) => {
+                        session.last = now;
+                        true
+                    }
+                    None => closed,
+                }
+            }
+            _ => closed,
+        }
+    }
+
+    /// Takes in a message.  Says whether to save.
+    pub fn say(&mut self, line: Line, own: Option<u32>, now: i64) -> bool {
+        if self.sessions.last().is_some_and(|s| !s.ended && now - s.last > IDLE_SECS) {
+            self.close();
+        }
+        let open = self.sessions.last().is_some_and(|s| !s.ended);
+        if !open && line.said == Said::Left {
+            // It belongs to the session just ended, if any; it does not begin one.
+            return match self.sessions.last_mut().filter(|s| now - s.last <= LATE_SECS) {
+                Some(session) if !session.lines.contains(&line) => {
+                    session.lines.push(line);
+                    true
+                }
+                _ => false,
+            };
+        }
+        let session = self.open(own, now);
+        session.last = now;
+        if session.lines.contains(&line) {
+            return false;
+        }
+        session.members.entry(line.uid).or_default();
+        session.lines.push(line);
+        true
+    }
+}
+
+fn state() -> &'static Mutex<Option<(PathBuf, Log)>> {
+    static STATE: OnceLock<Mutex<Option<(PathBuf, Log)>>> = OnceLock::new();
+    STATE.get_or_init(Default::default)
+}
+
+fn with_log<T>(path: &Path, use_it: impl FnOnce(&mut Log) -> T) -> T {
+    let mut state = state().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.as_ref().is_none_or(|(at, _)| at != path) {
+        let log = std::fs::read(path).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
+        *state = Some((path.to_owned(), log));
+    }
+    use_it(&mut state.as_mut().expect("just loaded").1)
+}
+
+fn save(path: &Path, log: &Log) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let part = path.with_extension("tmp");
+    std::fs::write(&part, serde_json::to_vec(log)?)?;
+    std::fs::rename(part, path)
+}
+
+pub fn record_world(path: &Path, event: &Event, own: Option<u32>, now: i64) -> std::io::Result<()> {
+    with_log(path, |log| if log.world(event, own, now) { save(path, log) } else { Ok(()) })
+}
+
+pub fn record_line(path: &Path, line: Line, own: Option<u32>, now: i64) -> std::io::Result<()> {
+    with_log(path, |log| if log.say(line, own, now) { save(path, log) } else { Ok(()) })
+}
+
+/// The sessions of an account where something was said, the latest first.
+pub fn sessions(path: &Path, own: Option<u32>, now: i64) -> Vec<Session> {
+    with_log(path, |log| {
+        log.sessions
+            .iter()
+            .rev()
+            .filter(|s| s.spoken() && (own.is_none() || s.own.is_none() || s.own == own))
+            .map(|s| Session { ended: s.ended || now - s.last > IDLE_SECS, ..s.clone() })
+            .collect()
+    })
+}
+
+pub fn remove(path: &Path, ids: &[u64]) -> std::io::Result<()> {
+    with_log(path, |log| {
+        log.sessions.retain(|s| !ids.contains(&s.id));
+        save(path, log)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(out: &mut Vec<u8>, mut value: u64) {
+        while value >= 0x80 {
+            out.push(value as u8 | 0x80);
+            value >>= 7;
+        }
+        out.push(value as u8);
+    }
+
+    fn num(field: u64, value: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        put(&mut out, field << 3);
+        put(&mut out, value);
+        out
+    }
+
+    fn msg(field: u64, inner: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        put(&mut out, field << 3 | 2);
+        put(&mut out, inner.len() as u64);
+        out.extend_from_slice(inner);
+        out
+    }
+
+    const AT: u64 = 1_798_891_224;
+
+    fn message(chat: &[u8], channel: Option<u64>) -> Vec<u8> {
+        let mut out = [num(3, 17), num(6, AT * 1000), msg(2, chat)].concat();
+        if let Some(channel) = channel {
+            out.extend(num(4, channel));
+        }
+        out
+    }
+
+    fn chat(uid: u64, at: u64, what: Vec<u8>) -> Vec<u8> {
+        [num(11, uid), num(15, at), what].concat()
+    }
+
+    #[test]
+    fn world_chat_is_read_and_private_chat_is_not() {
+        let line = parse(&message(&chat(771_174_171, AT, msg(1822, b"asd")), Some(11))).unwrap();
+        assert_eq!((line.uid, line.channel, line.said), (771_174_171, 11, Said::Text("asd".into())));
+        let sticker = parse(&message(&chat(771_174_171, AT, num(1490, 7005)), None)).unwrap();
+        assert_eq!(sticker.said, Said::Sticker(7005));
+        let left = parse(&message(&chat(771_174_171, AT, msg(1629, &num(12, 2))), None)).unwrap();
+        assert_eq!(left.said, Said::Left);
+        // To a friend: the same, naming who it is to.
+        let private = [num(6, 710_274_827), chat(771_174_171, AT, msg(1822, b"hi"))].concat();
+        assert!(parse(&message(&private, None)).is_none());
+    }
+
+    #[test]
+    fn a_mention_is_read_with_whom_it_names() {
+        let said = [num(5, 771_174_171), chat(710_274_827, AT, msg(1822, b"@AAA asd"))].concat();
+        let line = parse(&message(&said, None)).unwrap();
+        assert_eq!((line.uid, line.mention, line.said), (710_274_827, Some(771_174_171), Said::Text("@AAA asd".into())));
+    }
+
+    #[test]
+    fn sessions_end_when_alone_and_silent_ones_are_dropped() {
+        let (own, other) = (Some(771_174_171), 710_274_827);
+        let mut log = Log::default();
+        let line = |at, said| Line { at, uid: other, channel: 0, said, mention: None };
+        assert!(log.say(line(1, Said::Joined), own, 100));
+        assert!(log.say(line(2, Said::Text("a".into())), own, 101));
+        assert!(!log.say(line(2, Said::Text("a".into())), own, 101));
+        assert!(log.world(&Event::World(Vec::new()), own, 110));
+        assert!(log.say(line(3, Said::Left), own, 111));
+        assert_eq!((log.sessions.len(), log.sessions[0].lines.len()), (1, 3));
+        // Nothing but coming and going is not kept.
+        assert!(log.say(line(4, Said::Joined), own, 500));
+        log.world(&Event::World(Vec::new()), own, 510);
+        assert_eq!(log.sessions.len(), 1);
+        // A session left open by closing the game does not go on.
+        log.say(line(5, Said::Text("b".into())), own, 1000);
+        log.say(line(6, Said::Text("c".into())), own, 5000);
+        assert_eq!(log.sessions.len(), 3);
+    }
+}
