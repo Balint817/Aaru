@@ -327,7 +327,12 @@ pub fn sessions(path: &Path, own: Option<u32>, now: i64) -> Vec<Session> {
             .iter()
             .rev()
             .filter(|s| s.spoken() && (own.is_none() || s.own.is_none() || s.own == own))
-            .map(|s| Session { ended: s.ended || now - s.last > IDLE_SECS, ..s.clone() })
+            .map(|s| {
+                let mut s = Session { ended: s.ended || now - s.last > IDLE_SECS, ..s.clone() };
+                // Lines are kept as they arrived, which need not be the order they were said in.
+                s.lines.sort_by_key(|line| line.at);
+                s
+            })
             .collect()
     })
 }
